@@ -158,8 +158,27 @@ Each prints three examples (one step ahead, multi-step, multi-output) in a few s
 streamlit run streamlit_app.py
 ```
 
-It opens in your browser at http://localhost:8501. Pick **Sample Dataset**, a module, a model and a strategy, then
-**Run Forecast**. Stop it with `Ctrl+C` in the terminal.
+It opens in your browser at http://localhost:8501. The app has two modes (top of the sidebar):
+
+- **🏆 Compare models**: pick models from all three libraries (e.g. AutoARIMA, AutoETS, SeasonalNaive, LightGBM,
+  NHITS), a horizon and a number of back-test windows, then **Run back-test**. Each library's `cross_validation`
+  runs over the same windows; the leaderboard averages MAE, RMSE, sMAPE and MASE over the windows and ranks the
+  models, and a plot overlays the top 2-5. **Save / load configuration** stores every setting as a JSON file.
+- **🔬 Single model**: one module, one model, one strategy, then **Run Forecast**.
+
+Stop it with `Ctrl+C` in the terminal. The back-test logic lives in `benchmark.py`, the input checks (broken CSV,
+no date column, text target, gaps, too few rows) in `data_checks.py`; neither imports Streamlit.
+
+## Deploy on Streamlit Community Cloud
+
+1. Put this folder in a GitHub repository (the app needs `streamlit_app.py`, `benchmark.py`, `data_checks.py`,
+   `sample_data.py`, `full_pipeline/`, `requirements.txt` and `packages.txt`).
+2. At [share.streamlit.io](https://share.streamlit.io), **Create app** → pick the repository, the branch and
+   the path to `streamlit_app.py`. Under **Advanced settings** choose **Python 3.12**. **Deploy**.
+
+`requirements.txt` pulls PyTorch's CPU build (no 3 GB of CUDA libraries), and `packages.txt` installs `libgomp1`,
+which LightGBM needs on Linux. The first build takes 5-10 minutes; the free tier is a small CPU, so keep the
+neural networks' max steps around 100-300.
 
 ## When something goes wrong
 
