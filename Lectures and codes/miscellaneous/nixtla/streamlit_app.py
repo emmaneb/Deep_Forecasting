@@ -444,16 +444,16 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
 
         columns = raw.columns.tolist()
         guess_date, guess_value = guess_columns(raw)
+        # The guesses only pre-fill the two boxes; the boxes are always shown so the user can correct them.
         if guess_date is None:
-            st.error(f"**No date column found** in {uploaded.name}: none of the columns "
-                     f"({', '.join(columns)}) parse as dates. Add a column of dates such as 2024-01-31.")
-            return None
+            st.warning(f"**No date column was recognised** in {uploaded.name}. Choose the column that holds the "
+                       "dates in the sidebar. If none does, add a column of dates such as 2024-01-31.")
         if guess_value is None:
-            st.error(f"**No numeric column found** in {uploaded.name}: apart from the dates, no column "
-                     f"({', '.join(c for c in columns if c != guess_date)}) holds numbers.")
-            return None
-        keep_valid("cfg_date_col", columns, guess_date)
-        keep_valid("cfg_value_col", columns, guess_value)
+            st.warning(f"**No column of numbers was recognised** in {uploaded.name}. Choose the column you want "
+                       "to forecast in the sidebar.")
+        keep_valid("cfg_date_col", columns, guess_date or columns[0])
+        keep_valid("cfg_value_col", columns,
+                   guess_value or next((c for c in columns if c != st.session_state["cfg_date_col"]), columns[0]))
         date_col = st.sidebar.selectbox("Which column has the dates?" if simple else "Select date column:",
                                         columns, key="cfg_date_col")
         value_col = st.sidebar.selectbox("Which column do you want to forecast?" if simple else "Select value column:",

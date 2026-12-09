@@ -85,6 +85,20 @@ def read_csv_safely(raw: bytes) -> Tuple[pd.DataFrame, List[str]]:
         raise DataError(f"The CSV could not be read: {first_line(e)}")
 
     df.columns = [str(c).strip() for c in df.columns]
+    # Spreadsheet exports often end with blank rows (";;;;") or carry unnamed blank columns.
+    blank_rows = int(df.isna().all(axis=1).sum())
+    blank_cols = [c for c in df.columns if df[c].isna().all()]
+    if blank_rows:
+        df = df.dropna(how="all")
+        notes.append(f"{blank_rows} empty row(s) were ignored.")
+    if blank_cols:
+        df = df.drop(columns=blank_cols)
+        notes.append(f"{len(blank_cols)} empty column(s) were ignored ({', '.join(blank_cols)}).")
+    if sep != ",":
+        converted = _decimal_commas(df)
+        if converted:
+            notes.append("Numbers written with a decimal comma (e.g. 2,6) were read as 2.6, in: "
+                         + ", ".join(converted) + ".")
     if df.empty:
         raise DataError("The CSV has a header but no data rows.")
     if df.shape[1] < 2:
@@ -94,6 +108,27 @@ def read_csv_safely(raw: bytes) -> Tuple[pd.DataFrame, List[str]]:
         dupes = sorted(set(pd.Index(df.columns)[pd.Index(df.columns).duplicated()]))
         raise DataError(f"Column names repeat: {dupes}. Give every column a unique name.")
     return df, notes
+
+
+_DECIMAL_COMMA = r"^-?(\d{1,3}(\.\d{3})+|\d+),\d+$"  # 2,6  or  1.234,5
+
+
+def _decimal_commas(df: pd.DataFrame) -> List[str]:
+    """In a file not separated by commas, a comma inside a number is a decimal comma (European format).
+    Convert the text columns whose values are mostly such numbers; return their names."""
+    converted = []
+    for c in df.columns:
+        if df[c].dtype != object:
+            continue
+        values = df[c].dropna().astype(str).str.strip()
+        if values.empty or values.str.match(_DECIMAL_COMMA).sum() == 0:
+            continue
+        numeric = values.str.match(_DECIMAL_COMMA) | values.str.match(r"^-?\d+$")
+        if numeric.mean() >= MIN_PARSE_SHARE:
+            text = df[c].astype(str).str.strip().str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+            df[c] = pd.to_numeric(text.where(df[c].notna()), errors="coerce")
+            converted.append(c)
+    return converted
 
 
 def first_line(e: Exception) -> str:
@@ -112,9 +147,15 @@ def parse_dates(s: pd.Series) -> pd.Series:
         if s.dropna().between(1000, 2999).all() and (s.dropna() % 1 == 0).all():
             return pd.to_datetime(s.astype("Int64").astype(str), format="%Y", errors="coerce")
         return pd.Series(pd.NaT, index=s.index)
+    text = s.astype(str).str.strip().where(s.notna())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # "could not infer format" warnings
-        return pd.to_datetime(s.astype(str).str.strip(), errors="coerce")
+        month_first = pd.to_datetime(text, errors="coerce")
+        if month_first.notna().sum() == s.notna().sum():
+            return month_first
+        # Day-first dates (10/03/2004 = 10 March, common outside the US) fail month-first from day 13 on.
+        day_first = pd.to_datetime(text, errors="coerce", dayfirst=True)
+    return day_first if day_first.notna().sum() > month_first.notna().sum() else month_first
 
 
 def parse_numbers(s: pd.Series) -> pd.Series:
@@ -145,6 +186,20 @@ def guess_columns(df: pd.DataFrame) -> Tuple[Optional[str], Optional[str]]:
             value_col = c
             break
     return date_col, value_col
+
+
+def _missing_code(y: pd.Series) -> Optional[float]:
+    """A negative placeholder such as -200 or -999 used for missing readings: the column's minimum, repeated
+    in at least 1% of the rows, while nearly all other values are not negative. None if there is none."""
+    values = y.dropna()
+    if len(values) < 20:
+        return None
+    low = values.min()
+    n_low = int((values == low).sum())
+    rest = values[values != low]
+    if low >= 0 or n_low < max(3, 0.01 * len(values)) or rest.empty:
+        return None
+    return float(low) if (rest >= 0).mean() >= 0.95 else None
 
 
 # --------------------------------------------------------------------------------------
@@ -208,6 +263,13 @@ def prepare_series(df: pd.DataFrame, date_col: str, value_col: str,
                         f"numbers (e.g. {bad}). Choose a numeric column as the target.")
     if not pd.api.types.is_numeric_dtype(df[value_col]):
         notes.append(f"'{value_col}' was stored as text; it was converted to numbers.")
+    code = _missing_code(y)
+    if code is not None:
+        n_code = int((y == code).sum())
+        y = y.mask(y == code)
+        notes.append(f"The value {code:g} appears {n_code} times in '{value_col}', far below every other value, so it "
+                     "was taken as a 'missing' code (some data sources write missing readings that way) and "
+                     "those readings were filled in.")
 
     out = pd.DataFrame({"ds": ds, "y": y})
     n_bad_dates = int(out["ds"].isna().sum())
@@ -221,7 +283,8 @@ def prepare_series(df: pd.DataFrame, date_col: str, value_col: str,
     n_dupes = int(out["ds"].duplicated().sum())
     if n_dupes:
         out = out.groupby("ds", as_index=False)["y"].mean()
-        notes.append(f"{n_dupes} duplicate date(s) were found; their values were averaged.")
+        notes.append(f"{n_dupes} row(s) repeat a date already in the data (data recorded several times a day, "
+                     "for example), so each date's values were averaged into one.")
     out = out.sort_values("ds").reset_index(drop=True)
 
     n_nan = int(out["y"].isna().sum())  # counted before gaps add rows of their own

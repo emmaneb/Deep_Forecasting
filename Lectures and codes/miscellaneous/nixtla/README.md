@@ -198,7 +198,7 @@ adds a small stylesheet on each run; it targets Streamlit's `data-testid` attrib
 release could rename (the app would still work, just in the base colors).
 
 Stop it with `Ctrl+C` in the terminal. The back-test logic lives in `benchmark.py`, the input checks (broken CSV,
-no date column, text target, gaps, too few rows) in `data_checks.py`; neither imports Streamlit.
+no date column, text target, gaps, too few rows) in `data_checks.py`; neither imports Streamlit. For an uploaded file the app guesses the date and value columns, but both are always shown as boxes in the sidebar so you can pick others. European files (`;` separated, day-first dates such as 10/03/2004, decimal commas such as 2,6) are read correctly; empty rows and columns are skipped, and a repeated negative placeholder far below every other value (e.g. -200 in the UCI Air Quality data) is treated as missing.
 
 ## Deploy on Streamlit Community Cloud
 
