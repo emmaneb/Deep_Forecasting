@@ -22,6 +22,7 @@ pandas>=2.0
 numpy>=1.26
 streamlit>=1.50          # width="stretch" on charts, tables and buttons
 plotly>=5.17
+anthropic>=2.19          # "Explain the results" (Claude API); needs ANTHROPIC_API_KEY in the secrets
 
 # The notebooks in "individual models"
 matplotlib>=3.8

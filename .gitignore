@@ -17,3 +17,8 @@ Platforms and tools/PyCaret/my_pycaret_*.pkl
 # =========================================================================
 # Ignore the student homework folder and everything inside it
 my_hw/
+
+# Secrets (API keys): never commit
+**/.streamlit/secrets.toml
+st.secrets
+.env

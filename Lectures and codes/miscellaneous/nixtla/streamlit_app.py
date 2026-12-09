@@ -9,7 +9,9 @@ import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 from plotly.subplots import make_subplots
+import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 
@@ -44,6 +46,9 @@ from data_checks import DataError, PreparedSeries, guess_columns, prepare_series
 from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_MODELS, STATS_MODELS,
                        evaluate_backtest, feasibility, largest_horizon, leaderboard, run_backtest,
                        test_length)
+
+# "Explain the results": Claude writes a narrative of the leaderboard (needs ANTHROPIC_API_KEY)
+from explain import AUDIENCES, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief, stream_explanation
 
 # Import sample data
 try:
@@ -758,7 +763,8 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
         result = run_backtest(data, cfg, progress=lambda text, frac: bar.progress(frac, text=f"Running {text}…"))
         per_window = evaluate_backtest(result, data, cfg.season_length) if result.family else pd.DataFrame()
         bar.empty()
-        st.session_state["backtest"] = {"cfg": cfg, "result": result, "per_window": per_window}
+        st.session_state["backtest"] = {"cfg": cfg, "result": result, "per_window": per_window,
+                                        "run_id": uuid.uuid4().hex}
 
     run = st.session_state.get("backtest")
     if run is None:
@@ -807,6 +813,8 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     st.subheader(f"{cfg.rank_metric} in each window")
     st.plotly_chart(plot_metric_by_window(per_window, top, colors, cfg.rank_metric), width="stretch")
 
+    explain_panel(data, run_cfg, board, per_window, result, cfg.rank_metric, run["run_id"])
+
     with st.expander("Per-window metrics (all models)"):
         table = per_window.copy()
         table["cutoff"] = pd.to_datetime(table["cutoff"]).dt.date
@@ -830,6 +838,74 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     d1.download_button("Leaderboard CSV", board.to_csv(index=False), "leaderboard.csv", "text/csv", width="stretch")
     d2.download_button("Back-test forecasts CSV", result.cv.to_csv(index=False), "backtest_forecasts.csv", "text/csv", width="stretch")
     d3.download_button("Per-window metrics CSV", per_window.to_csv(index=False), "backtest_metrics.csv", "text/csv", width="stretch")
+
+
+# ======================================================================================
+# "Explain the results" (explain.py)
+# ======================================================================================
+MAX_EXPLANATIONS_PER_SESSION = 10   # the app is public and every explanation is billed to the key
+
+
+def anthropic_api_key() -> Optional[str]:
+    """ANTHROPIC_API_KEY from Streamlit secrets (.streamlit/secrets.toml locally, the app's Secrets on
+    Streamlit Cloud), else from the environment."""
+    try:
+        key = st.secrets.get("ANTHROPIC_API_KEY")
+    except Exception:  # no secrets file at all
+        key = None
+    return key or os.environ.get("ANTHROPIC_API_KEY")
+
+
+def explain_panel(data: pd.DataFrame, run_cfg: BacktestConfig, board: pd.DataFrame, per_window: pd.DataFrame,
+                  result, rank_metric: str, run_id: str):
+    st.header("🤖 Explain the results")
+    api_key = anthropic_api_key()
+    if not api_key:
+        st.info("AI explanations are off: no `ANTHROPIC_API_KEY` was found. Add it to `.streamlit/secrets.toml` "
+                "(locally) or to the app's **Settings → Secrets** on Streamlit Cloud.")
+        return
+
+    audience = st.radio("Explain for:", list(AUDIENCES), horizontal=True, key="explain_audience")
+    series_label = (run_cfg.dataset_name if run_cfg.data_source == "Sample Dataset"
+                    else f"{run_cfg.csv_name} (column '{run_cfg.value_col}')")
+    brief = build_brief(series_label, data, run_cfg, board, per_window, result.errors, rank_metric)
+    cache = st.session_state.setdefault("explanations", {})
+    key = (run_id, rank_metric, audience)
+    used = st.session_state.get("explanations_used", 0)
+
+    label = "Regenerate the explanation" if key in cache else "Explain these results"
+    clicked = st.button(label, type="secondary" if key in cache else "primary", disabled=used >= MAX_EXPLANATIONS_PER_SESSION)
+    if used >= MAX_EXPLANATIONS_PER_SESSION:
+        st.caption(f"The limit of {MAX_EXPLANATIONS_PER_SESSION} explanations per session is reached. Reload the page to start a new session.")
+
+    if clicked:
+        st.session_state["explanations_used"] = used + 1
+        with st.container(border=True):
+            try:
+                with st.spinner("Claude is reading the results…"):
+                    stream = stream_explanation(api_key, brief, audience)
+                    first = next(stream, "")       # wait for the first words inside the spinner
+                text = st.write_stream(_prepend(first, stream))
+            except ExplanationError as e:
+                st.error(f"❌ {e}")
+                return
+        cache[key] = text if isinstance(text, str) else "".join(map(str, text))
+        st.rerun()  # redraw from the cache, with the button now reading "Regenerate"
+    if key in cache:
+        with st.container(border=True):
+            st.markdown(cache[key])
+
+    if key in cache:
+        st.caption(f"Written by Claude ({EXPLAIN_MODEL}) from the leaderboard and summary statistics; the data itself "
+                   "is not sent. AI can make mistakes: check the figures against the leaderboard above.")
+    with st.expander("What is sent to Claude"):
+        st.code(brief, language="markdown")
+
+
+def _prepend(first: str, rest):
+    if first:
+        yield first
+    yield from rest
 
 
 # ======================================================================================

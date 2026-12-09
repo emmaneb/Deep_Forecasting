@@ -53,7 +53,8 @@ METRIC_HELP = {
     "MAE": "Mean absolute error, in the units of the data.",
     "RMSE": "Root mean squared error: punishes large misses more than MAE.",
     "sMAPE": "Symmetric MAPE, |y-ŷ| / (|y|+|ŷ|), in % (0-100%). Scale-free; fine with zeros.",
-    "MASE": "MAE divided by the in-sample MAE of a seasonal naive forecast. Below 1 beats seasonal naive.",
+    "MASE": "MAE divided by the in-sample MAE of a seasonal naive forecast (on the training data). Below 1: smaller "
+            "errors than that benchmark had in-sample. Even SeasonalNaive itself can score above 1 on new data.",
 }
 
 DEFAULT_MODELS = {

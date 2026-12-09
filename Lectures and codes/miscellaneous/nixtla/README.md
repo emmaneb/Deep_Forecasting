@@ -166,6 +166,18 @@ It opens in your browser at http://localhost:8501. The app has two modes (top of
   models, and a plot overlays the top 2-5. **Save / load configuration** stores every setting as a JSON file.
 - **🔬 Single model**: one module, one model, one strategy, then **Run Forecast**.
 
+**🤖 Explain the results** (under the leaderboard) asks Claude for a plain-language reading of the back-test. It
+needs an Anthropic API key in `.streamlit/secrets.toml` next to `streamlit_app.py` (run `streamlit run` from this
+folder), never committed:
+
+```toml
+ANTHROPIC_API_KEY = "sk-ant-..."
+```
+
+On Streamlit Cloud, paste the same line into the app's **Settings → Secrets**. Only summary statistics and the
+scores are sent, never the data itself; the panel shows the exact text. Each explanation costs a few cents, and
+each visitor can ask for at most 10 per session.
+
 Stop it with `Ctrl+C` in the terminal. The back-test logic lives in `benchmark.py`, the input checks (broken CSV,
 no date column, text target, gaps, too few rows) in `data_checks.py`; neither imports Streamlit.
 
