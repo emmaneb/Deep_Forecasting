@@ -1,0 +1,19 @@
+# Packages for the Streamlit Community Cloud deployment of
+# "Lectures and codes/miscellaneous/nixtla/streamlit_app.py" (run through nixtla_app/streamlit_app.py).
+# Local installs use the requirements.txt in that folder instead.
+
+# PyTorch's CPU-only builds: on Linux, plain `pip install torch` brings ~3 GB of CUDA libraries.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+statsforecast>=2.1
+mlforecast>=1.1
+neuralforecast>=3.4
+utilsforecast>=0.2.17
+scikit-learn>=1.5
+xgboost>=2.0
+lightgbm>=4.0
+catboost>=1.2
+pandas>=2.0
+numpy>=1.26
+streamlit>=1.50
+plotly>=5.17

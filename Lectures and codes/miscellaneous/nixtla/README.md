@@ -171,14 +171,14 @@ no date column, text target, gaps, too few rows) in `data_checks.py`; neither im
 
 ## Deploy on Streamlit Community Cloud
 
-1. Put this folder in a GitHub repository (the app needs `streamlit_app.py`, `benchmark.py`, `data_checks.py`,
-   `sample_data.py`, `full_pipeline/`, `requirements.txt` and `packages.txt`).
-2. At [share.streamlit.io](https://share.streamlit.io), **Create app** → pick the repository, the branch and
-   the path to `streamlit_app.py`. Under **Advanced settings** choose **Python 3.12**. **Deploy**.
+Streamlit Cloud cannot install packages for an app whose path has spaces, so the deployment goes through
+[`nixtla_app/`](../../../nixtla_app) at the repository root: a two-line entry script that runs this app, the
+cloud `requirements.txt` (PyTorch's CPU build, no 3 GB of CUDA libraries) and `packages.txt` (`libgomp1` for
+LightGBM).
 
-`requirements.txt` pulls PyTorch's CPU build (no 3 GB of CUDA libraries), and `packages.txt` installs `libgomp1`,
-which LightGBM needs on Linux. The first build takes 5-10 minutes; the free tier is a small CPU, so keep the
-neural networks' max steps around 100-300.
+At [share.streamlit.io](https://share.streamlit.io), **Create app** → the repository and branch, **Main file
+path** `nixtla_app/streamlit_app.py`, **Advanced settings → Python 3.12**, **Deploy**. The first build takes
+5-10 minutes; the free tier is a small CPU, so keep the neural networks' max steps around 100-300.
 
 ## When something goes wrong
 

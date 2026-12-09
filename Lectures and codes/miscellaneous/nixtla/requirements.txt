@@ -3,10 +3,7 @@
 # utilsforecast 0.2.17, scikit-learn 1.9.1, torch 2.15.
 # Step by step for Mac and Windows: README.md in this folder. For an NVIDIA GPU, install PyTorch for it FIRST (README.md), then this file.
 
-# PyTorch's CPU-only builds. On Linux (Streamlit Community Cloud) plain `pip install torch` brings ~3 GB of
-# CUDA libraries the app never uses; this index keeps the build small. Windows and Mac get the same CPU build
-# as from PyPI, and a GPU PyTorch installed first (README.md) is left alone.
---extra-index-url https://download.pytorch.org/whl/cpu
+# Streamlit Community Cloud uses nixtla_app/requirements.txt (at the repository root) instead of this file.
 
 # Nixtla forecasting libraries
 statsforecast>=2.1
