@@ -51,6 +51,7 @@ from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_M
 from explain import (AUDIENCE_PLAIN, AUDIENCE_STUDENT, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief,
                      stream_explanation)
 # Simple mode: the app picks the setup and the model, and says it in plain words
+from themes import Theme, banner_html, css as theme_css, logo_svg, theme_for
 from simple_mode import (auto_config, freq_defaults, freq_unit, headline, max_simple_horizon, plain_description,
                          plain_name, plain_ranking)
 
@@ -66,7 +67,7 @@ except ImportError:
 # Page configuration
 st.set_page_config(
     page_title="Time Series Forecasting App",
-    page_icon="📈",
+    page_icon=":material/show_chart:",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -120,7 +121,7 @@ def plot_time_series(df: pd.DataFrame, title: str = "Time Series Data"):
         y=df['y'],
         mode='lines',
         name='Actual',
-        line=dict(color='#1f77b4', width=2)
+        line=dict(color=active_theme().primary, width=2)
     ))
 
     fig.update_layout(
@@ -337,7 +338,7 @@ def run_forecast(
         elif strategy == "Multi-output direct":
             # Check if multi-output is supported
             if module_type == "StatsForecast":
-                st.error("❌ Multi-output forecasting is not supported for StatsForecast models. "
+                st.error("Multi-output forecasting is not supported for StatsForecast models. "
                         "Statistical models (ARIMA/ETS) can only do recursive forecasting. "
                         "Please select 'Multi-step recursive' or use ML/Neural models.")
                 return None
@@ -362,7 +363,7 @@ def run_forecast(
         return results
 
     except NotImplementedError as e:
-        st.error(f"❌ {str(e)}")
+        st.error(f"{str(e)}")
         return None
     except Exception as e:
         st.error(f"Error during forecasting: {e}")
@@ -394,10 +395,16 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
     """Section 1 of the sidebar. Returns (prepared series, sample metadata, data signature),
     or None when there is no usable data yet. Every problem is reported, never raised."""
     st.sidebar.subheader("1. Your data" if simple else "1. Data Source")
+    # The two levels label the options differently, and a radio whose labels change between runs shows no
+    # selection. So each level has its own radio, and both mirror the shared setting cfg_data_source
+    # (which the saved configuration and the theme read).
     st.session_state.setdefault("cfg_data_source", "Sample Dataset")
+    widget_key = "data_source_simple" if simple else "data_source_expert"
+    st.session_state[widget_key] = st.session_state["cfg_data_source"]
     source = st.sidebar.radio(
         "Where is your data?" if simple else "Choose data source:", ["Upload CSV", "Sample Dataset"],
-        key="cfg_data_source", format_func=(SOURCE_LABELS_SIMPLE.get if simple else str),
+        key=widget_key, format_func=(SOURCE_LABELS_SIMPLE.get if simple else str),
+        on_change=lambda: st.session_state.update(cfg_data_source=st.session_state[widget_key]),
         help="Upload your own CSV file or use a pre-loaded example dataset")
 
     metadata: dict = {}
@@ -412,7 +419,7 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
                                     help="Pre-loaded example datasets")
         raw, metadata = get_sample_data(name)
         date_col, value_col, signature = "ds", "y", f"sample:{name}"
-        st.sidebar.info(f"📝 {metadata['description']}")
+        st.sidebar.info(metadata['description'])
     else:
         uploaded = st.sidebar.file_uploader(
             "Upload CSV file", type=["csv", "txt"], key="csv_upload",
@@ -427,8 +434,8 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
         try:
             raw, notes = read_csv_cached(uploaded.getvalue())
         except DataError as e:
-            st.sidebar.error("❌ The file could not be used.")
-            st.error(f"❌ **{uploaded.name}**: {e}")
+            st.sidebar.error("The file could not be used.")
+            st.error(f"**{uploaded.name}**: {e}")
             return None
         if wanted and wanted != uploaded.name:
             notes = notes + [f"The loaded configuration was saved with '{wanted}', not '{uploaded.name}'."]
@@ -436,11 +443,11 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
         columns = raw.columns.tolist()
         guess_date, guess_value = guess_columns(raw)
         if guess_date is None:
-            st.error(f"❌ **No date column found** in {uploaded.name}: none of the columns "
+            st.error(f"**No date column found** in {uploaded.name}: none of the columns "
                      f"({', '.join(columns)}) parse as dates. Add a column of dates such as 2024-01-31.")
             return None
         if guess_value is None:
-            st.error(f"❌ **No numeric column found** in {uploaded.name}: apart from the dates, no column "
+            st.error(f"**No numeric column found** in {uploaded.name}: apart from the dates, no column "
                      f"({', '.join(c for c in columns if c != guess_date)}) holds numbers.")
             return None
         keep_valid("cfg_date_col", columns, guess_date)
@@ -455,18 +462,18 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
     try:
         prepared = prepare_series(raw, date_col, value_col)
     except DataError as e:
-        st.sidebar.error("❌ The data could not be used.")
-        st.error(f"❌ {e}")
+        st.sidebar.error("The data could not be used.")
+        st.error(f"{e}")
         return None
     prepared.warnings = notes + prepared.warnings
-    st.sidebar.success(f"✅ Loaded {len(prepared.df)} rows")
+    st.sidebar.success(f"Loaded {len(prepared.df)} rows")
     return prepared, metadata, signature
 
 
-def show_data_overview(data: pd.DataFrame, data_notes: List[str], title: str = "📊 Data Overview"):
+def show_data_overview(data: pd.DataFrame, data_notes: List[str], title: str = "Data Overview"):
     st.header(title)
     if data_notes:
-        with st.expander(f"⚠️ {len(data_notes)} data check note(s): what was cleaned", expanded=True):
+        with st.expander(f"{len(data_notes)} data check note(s): what was cleaned", expanded=True):
             for note in data_notes:
                 st.write(f"- {note}")
     c1, c2, c3, c4 = st.columns(4)
@@ -525,7 +532,7 @@ def apply_config(cfg: BacktestConfig):
 def config_loader():
     """Top of the sidebar: load a saved JSON configuration. Returns a slot for the save button,
     filled at the end of the sidebar once every setting is known."""
-    box = st.sidebar.expander("💾 Save / load configuration")
+    box = st.sidebar.expander("Save / load configuration")
     uploaded = box.file_uploader("Load a configuration (.json)", type=["json"], key="cfg_upload")
     if uploaded is not None and st.session_state.get("_cfg_applied") != uploaded.file_id:
         st.session_state["_cfg_applied"] = uploaded.file_id
@@ -605,7 +612,7 @@ def comparison_sidebar(prepared: PreparedSeries, save_slot) -> BacktestConfig:
     keep_valid("cfg_freq", options, prepared.freq or "MS")
     st.sidebar.selectbox(
         "Frequency:", options, key="cfg_freq",
-        format_func=lambda f: FREQ_CHOICES.get(f, f"Detected ({f})") + (" ✓ detected" if f == prepared.freq else ""),
+        format_func=lambda f: FREQ_CHOICES.get(f, f"Detected ({f})") + (" (detected)" if f == prepared.freq else ""),
         help="The pandas frequency of the dates. It is detected from the data; it must match the dates.")
     st.sidebar.number_input("Season length:", min_value=1, max_value=400, step=1, key="cfg_season",
                             help="Periods per season: 12 for monthly data with a yearly cycle, 7 for daily data with a weekly one. Also the m of MASE.")
@@ -737,7 +744,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     cfg = comparison_sidebar(prepared, save_slot)
     show_data_overview(data[["ds", "y"]], prepared.warnings)
 
-    st.header("🧪 Back-test plan")
+    st.header("Back-test plan")
     problems = feasibility(len(data), cfg)
     if not freq_matches(data["ds"], cfg.freq):
         problems.append(f"The dates do not follow the '{cfg.freq}' frequency"
@@ -755,7 +762,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
         st.warning(f"Season length {cfg.season_length} makes AutoARIMA/AutoTheta slow (a minute or more per window).")
     if problems:
         for p in problems:
-            st.error(f"❌ {p}")
+            st.error(f"{p}")
     else:
         st.dataframe(backtest_plan(data, cfg), hide_index=True, width="stretch")
 
@@ -772,9 +779,9 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
         return
     result, per_window, run_cfg = run["result"], run["per_window"], run["cfg"]
     for lib, err in result.errors.items():
-        st.warning(f"⚠️ **{lib} failed** and is left out of the leaderboard: {err}")
+        st.warning(f"**{lib} failed** and is left out of the leaderboard: {err}")
     if per_window.empty:
-        st.error("❌ No model produced forecasts, so there is nothing to rank. See the messages above.")
+        st.error("No model produced forecasts, so there is nothing to rank. See the messages above.")
         return
 
     ignore = ("rank_metric", "top_k")
@@ -782,7 +789,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     if changed:
         st.info("The settings changed since this run (" + ", ".join(changed) + "). Press **Run back-test** to update.")
 
-    st.header("🏆 Leaderboard")
+    st.header("Leaderboard")
     st.caption(f"Each metric is averaged over {run_cfg.n_windows} back-test window(s) of h = {run_cfg.horizon}. "
                f"Ranked by **{cfg.rank_metric}** (lower is better); the best value in each column is bold. "
                "Times: " + ", ".join(f"{k} {v:.1f}s" for k, v in result.seconds.items()))
@@ -790,10 +797,9 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     top = board["Model"].head(cfg.top_k).tolist()
     colors = model_colors(run_cfg, top)
 
-    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
     for col, (_, row) in zip(st.columns(len(top)), board.head(len(top)).iterrows()):
         unit = "%" if cfg.rank_metric == "sMAPE" else ""
-        col.metric(f"{medals[int(row['Rank']) - 1] if int(row['Rank']) <= 5 else ''} {row['Model']}",
+        col.metric(f"#{int(row['Rank'])} {row['Model']}",
                    f"{row[cfg.rank_metric]:.3f}{unit}", help=f"{row['Library']} · {cfg.rank_metric} averaged over the windows")
 
     styled = (board.style
@@ -808,7 +814,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
             st.markdown(f"- **{m}**: {METRIC_HELP[m]}")
         st.markdown("- **Windows won**: in how many windows the model had the best score on the ranking metric.")
 
-    st.header(f"📈 Top {len(top)} models over the back-test windows")
+    st.header(f"Top {len(top)} models over the back-test windows")
     st.plotly_chart(plot_top_models(data, result.cv, top, colors, run_cfg), width="stretch")
     st.caption("Shaded: the back-test windows (W1, W2, …); each model's line is its forecast from that window's cutoff.")
     st.subheader(f"{cfg.rank_metric} in each window")
@@ -835,7 +841,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
   MASE is scaled by the seasonal-naive error of the data up to each cutoff.
 """)
 
-    st.subheader("💾 Download")
+    st.subheader("Download")
     d1, d2, d3 = st.columns(3)
     d1.download_button("Leaderboard CSV", board.to_csv(index=False), "leaderboard.csv", "text/csv", width="stretch")
     d2.download_button("Back-test forecasts CSV", result.cv.to_csv(index=False), "backtest_forecasts.csv", "text/csv", width="stretch")
@@ -861,7 +867,7 @@ def anthropic_api_key() -> Optional[str]:
 def explain_panel(data: pd.DataFrame, run_cfg: BacktestConfig, board: pd.DataFrame, per_window: pd.DataFrame,
                   result, rank_metric: str, run_id: str, audience: str, auto: bool = False,
                   plain_names: Optional[Dict[str, str]] = None, future: Optional[pd.DataFrame] = None,
-                  future_model: Optional[str] = None, heading: str = "🤖 Explain the results"):
+                  future_model: Optional[str] = None, heading: str = "Explain the results"):
     """Claude's narrative of the run, for the audience chosen at the top of the sidebar. With auto=True
     (simple mode) it is written as soon as the results appear; otherwise on a button press."""
     st.header(heading)
@@ -902,7 +908,7 @@ def explain_panel(data: pd.DataFrame, run_cfg: BacktestConfig, board: pd.DataFra
                 text = st.write_stream(_prepend(first, stream))
             except ExplanationError as e:
                 failed.add(key)                    # no automatic retry loop; the button retries
-                st.error(f"❌ {e}")
+                st.error(f"{e}")
                 return
         failed.discard(key)
         cache[key] = text if isinstance(text, str) else "".join(map(str, text))
@@ -921,19 +927,20 @@ def _prepend(first: str, rest):
 # Forecasting ahead with one model (both modes)
 # ======================================================================================
 def plot_future(data: pd.DataFrame, future: pd.DataFrame, label: str, unit: str) -> go.Figure:
-    """Recent history, the forecast and its likely range."""
+    """Recent history, the forecast and its likely range. One forecast line, so it wears the theme color."""
+    color = active_theme().primary
     shown = data.iloc[-max(3 * len(future), 36):]
     last = shown.iloc[-1]
     fig = go.Figure()
     if "low" in future:
         fig.add_trace(go.Scatter(x=list(future["ds"]) + list(future["ds"][::-1]),
                                  y=list(future["high"]) + list(future["low"][::-1]),
-                                 fill="toself", fillcolor="rgba(37,125,224,0.15)", line=dict(width=0),
+                                 fill="toself", fillcolor=rgba(color, 0.16), line=dict(width=0),
                                  name="Likely range (80%)", hoverinfo="skip"))
     fig.add_trace(go.Scatter(x=shown["ds"], y=shown["y"], mode="lines", name="Actual",
                              line=dict(color=ACTUAL_COLOR, width=2)))
     fig.add_trace(go.Scatter(x=[last["ds"], *future["ds"]], y=[last["y"], *future["forecast"]],
-                             mode="lines", name=f"Forecast ({label})", line=dict(color=SERIES_COLORS[0], width=2.5),
+                             mode="lines", name=f"Forecast ({label})", line=dict(color=color, width=2.5),
                              hovertemplate="Forecast: %{y:.2f}<extra></extra>"))
     fig.add_vline(x=last["ds"], line=dict(color="#8c8c8c", width=1, dash="dot"))
     fig.update_layout(template="plotly_white", height=460, hovermode="x unified", xaxis_title="Date",
@@ -955,7 +962,7 @@ def future_table(future: pd.DataFrame) -> pd.DataFrame:
 def future_section(data: pd.DataFrame, run: dict, board: pd.DataFrame):
     """Expert mode: forecast past the end of the data with any model from the leaderboard."""
     run_cfg, result = run["cfg"], run["result"]
-    st.header("🔮 Forecast ahead")
+    st.header("Forecast ahead")
     models = board["Model"].tolist()
     keep_valid("future_model", models, models[0])
     rank = dict(zip(board["Model"], board["Rank"]))
@@ -968,7 +975,7 @@ def future_section(data: pd.DataFrame, run: dict, board: pd.DataFrame):
             with st.spinner(f"Fitting {model} on the whole series…"):
                 cache[key] = forecast_future(data, run_cfg, model, result.family[model], cv=result.cv)
         except Exception as e:
-            st.error(f"❌ {model} could not forecast: {type(e).__name__}: {e}")
+            st.error(f"{model} could not forecast: {type(e).__name__}: {e}")
     if key in cache:
         future = cache[key]
         st.plotly_chart(plot_future(data, future, model, freq_unit(run_cfg.freq)), width="stretch")
@@ -982,8 +989,8 @@ def future_section(data: pd.DataFrame, run: dict, board: pd.DataFrame):
 # ======================================================================================
 # Simple mode: for people new to forecasting (simple_mode.py)
 # ======================================================================================
-LEVEL_SIMPLE = "🙂 I'm new to forecasting"
-LEVEL_EXPERT = "🧑‍🔬 I know forecasting"
+LEVEL_SIMPLE = "I'm new to forecasting"
+LEVEL_EXPERT = "I know forecasting"
 
 PLAIN_PROGRESS = {"StatsForecast": "Trying the statistical methods…", "MLForecast": "Trying machine learning…",
                   "NeuralForecast": "Training a neural network (the slowest step)…", "Scoring": "Comparing the methods…"}
@@ -1007,36 +1014,36 @@ def simple_sidebar(prepared: PreparedSeries, metadata: dict, signature: str) -> 
 def simple_page(prepared: PreparedSeries, metadata: dict, signature: str):
     data = prepared.df
     if prepared.freq is None:
-        st.error("❌ The dates are not evenly spaced (for example, some days or months are missing in an irregular "
+        st.error("The dates are not evenly spaced (for example, some days or months are missing in an irregular "
                  "way), so the app cannot tell how often the data was recorded. Make sure there is one row per day, "
                  "week, month… and try again.")
         return
     horizon = simple_sidebar(prepared, metadata, signature)
     unit = freq_unit(prepared.freq, horizon)
-    show_data_overview(data[["ds", "y"]], prepared.warnings, title="📊 Your data")
+    show_data_overview(data[["ds", "y"]], prepared.warnings, title="Your data")
 
     cfg, notes = auto_config(len(data), prepared.freq, horizon, metadata)
     if cfg is None:
-        st.error(f"❌ {notes[0]}")
+        st.error(f"{notes[0]}")
         return
     cfg.data_source = st.session_state.get("cfg_data_source", "Sample Dataset")
     cfg.dataset_name = st.session_state.get("cfg_dataset") if cfg.data_source == "Sample Dataset" else None
     cfg.csv_name = st.session_state.get("cfg_csv_name") if cfg.data_source == "Upload CSV" else None
     cfg.value_col = st.session_state.get("cfg_value_col") if cfg.data_source == "Upload CSV" else "y"
 
-    st.header("🔮 Forecast")
+    st.header("Forecast")
     st.markdown(f"The app will try **{len(cfg.all_models)} forecasting methods**, test each one on "
                 f"{cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of {horizon} {unit} it has not seen, "
                 f"keep the most accurate, and use it to forecast the next **{horizon} {unit}**. "
                 "This takes about a minute.")
     run = st.session_state.get("simple_run")
-    if st.button("🔮 Make my forecast", type="primary", width="stretch"):
+    if st.button("Make my forecast", type="primary", width="stretch"):
         bar = st.progress(0.0, text="Starting…")
         result = run_backtest(data, cfg, progress=lambda text, frac: bar.progress(
             frac, text=PLAIN_PROGRESS.get(text.split(":")[0], "Working…")))
         if not result.family:
             bar.empty()
-            st.error("❌ None of the methods could forecast this data. Details: "
+            st.error("None of the methods could forecast this data. Details: "
                      + "; ".join(f"{k}: {v}" for k, v in result.errors.items()))
             return
         per_window = evaluate_backtest(result, data, cfg.season_length)
@@ -1047,7 +1054,7 @@ def simple_page(prepared: PreparedSeries, metadata: dict, signature: str):
             future = forecast_future(data, cfg, best, result.family[best], cv=result.cv)
         except Exception as e:
             bar.empty()
-            st.error(f"❌ The best method could not make the final forecast ({type(e).__name__}: {e}).")
+            st.error(f"The best method could not make the final forecast ({type(e).__name__}: {e}).")
             return
         bar.empty()
         run = {"cfg": cfg, "result": result, "per_window": per_window, "board": board, "future": future,
@@ -1079,7 +1086,7 @@ def show_simple_results(data: pd.DataFrame, run: dict):
                   help=f"Compared with the simplest possible forecast: {plain_description('SeasonalNaive', m)}.")
     else:
         c3.metric("Simplest method won", "Yes", help="Repeating past values beat every model on this data.")
-    c4.metric("Confidence", {"High": "🟢 High", "Medium": "🟡 Medium", "Low": "🟠 Low"}[hl.confidence],
+    c4.metric("Confidence", hl.confidence,
               help="How sure we are that this is the best method: " + hl.confidence_reason + ".")
     st.caption(f"Confidence is **{hl.confidence.lower()}** because {hl.confidence_reason}.")
 
@@ -1087,7 +1094,7 @@ def show_simple_results(data: pd.DataFrame, run: dict):
     st.caption(f"The shaded band is the likely range: in the tests, {best_name} was within this distance of the real "
                "value 8 times out of 10. It is a rough guide, and the further ahead, the less certain the forecast.")
     for note in run["notes"]:
-        st.caption(f"ℹ️ {note}")
+        st.caption(note)
     c1, c2 = st.columns([3, 1])
     with c1.expander("Forecast table"):
         st.dataframe(future_table(future), hide_index=True, width="stretch")
@@ -1096,7 +1103,7 @@ def show_simple_results(data: pd.DataFrame, run: dict):
 
     names = {model: plain_name(model, m) for model in board["Model"]}
     explain_panel(data, cfg, board, per_window, result, "MASE", run["run_id"], AUDIENCE_PLAIN, auto=True,
-                  plain_names=names, future=future, future_model=best_name, heading="🤖 What this means")
+                  plain_names=names, future=future, future_model=best_name, heading="What this means")
 
     with st.expander("How the app picked this method"):
         st.markdown(f"Each method forecast {cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of "
@@ -1107,13 +1114,13 @@ def show_simple_results(data: pd.DataFrame, run: dict):
                         width="stretch")
         st.caption("Shaded: the past stretches the methods were tested on; each line is a method's forecast of it.")
         for lib, err in result.errors.items():
-            st.caption(f"⚠️ One group of methods ({lib}) could not run on this data and was skipped.")
+            st.caption(f"One group of methods ({lib}) could not run on this data and was skipped.")
     st.caption("Want to choose the methods and test settings yourself? Switch to **I know forecasting** at the "
                "top of the sidebar.")
 
 
 def show_getting_started_simple():
-    st.info("👈 Choose your data in the sidebar to get started.")
+    st.info("Choose your data in the sidebar to get started.")
     st.markdown("""
 ### How it works
 
@@ -1136,23 +1143,46 @@ Your file should look like this:
 # ======================================================================================
 # Main
 # ======================================================================================
-MODE_COMPARE = "🏆 Compare models (back-test)"
-MODE_SINGLE = "🔬 Single model"
+MODE_COMPARE = "Compare models (back-test)"
+MODE_SINGLE = "Single model"
+
+
+def active_theme() -> Theme:
+    """The theme of the data chosen in the sidebar. Widget values are in session_state before the script
+    reruns, so the right theme is known before the sidebar is drawn."""
+    first = next(iter(DATASETS)) if SAMPLE_DATA_AVAILABLE else None
+    return theme_for(st.session_state.get("cfg_data_source", "Sample Dataset"),
+                     st.session_state.get("cfg_dataset", first))
+
+
+def apply_theme() -> Theme:
+    """Recolor the page for the chosen data and put its badge at the top of the sidebar."""
+    theme = active_theme()
+    st.html(theme_css(theme))
+    st.logo(logo_svg(theme), size="large")
+    return theme
+
+
+def rgba(hex_color: str, alpha: float) -> str:
+    r, g, b = (int(hex_color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
 
 
 def main():
     """Main Streamlit app"""
     initialize_session_state()
+    theme = apply_theme()
 
-    st.sidebar.header("⚙️ Configuration")
+    st.sidebar.header("Configuration")
     level = st.sidebar.radio(
         "Who is using the app?", [LEVEL_SIMPLE, LEVEL_EXPERT], key="user_level",
         help="New to forecasting: the app picks the best method for you and explains everything in plain words. "
              "Know forecasting: choose the models, back-test windows and metrics yourself.")
     if level == LEVEL_SIMPLE:
-        st.title("📈 Forecast your data")
-        st.markdown("Upload your numbers (sales, visitors, energy use…) and get a forecast. The app tests several "
-                    "forecasting methods on your own past data, keeps the most accurate one, and explains what it found.")
+        st.html(banner_html(theme, "Forecast your data",
+                            "Upload your numbers (sales, visitors, energy use…) and get a forecast. The app tests "
+                            "several forecasting methods on your own past data, keeps the most accurate one, and "
+                            "explains what it found."))
         loaded = sidebar_data(simple=True)
         if loaded is None:
             show_getting_started_simple()
@@ -1160,7 +1190,8 @@ def main():
         simple_page(*loaded)
         return
 
-    st.title("📈 Time Series Forecasting App")
+    st.html(banner_html(theme, "Time Series Forecasting App",
+                        "Compare statistical, machine-learning and deep-learning models on your data."))
     st.markdown("""
     This app supports three forecasting paradigms using Nixtla's ecosystem:
     - **StatsForecast**: Statistical models (ARIMA, ETS, etc.)
@@ -1194,7 +1225,7 @@ def main():
 # ======================================================================================
 def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str]):
     if data_notes:
-        with st.expander(f"⚠️ {len(data_notes)} data check note(s): what was cleaned"):
+        with st.expander(f"{len(data_notes)} data check note(s): what was cleaned"):
             for note in data_notes:
                 st.write(f"- {note}")
     # Module Selection
@@ -1240,7 +1271,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
 
     # Show warning for StatsForecast + Multi-output
     if module_type == "StatsForecast" and strategy == "Multi-output direct":
-        st.sidebar.warning("⚠️ Multi-output is NOT supported for StatsForecast models")
+        st.sidebar.warning("Multi-output is NOT supported for StatsForecast models")
 
     # Parameters
     st.sidebar.subheader("5. Parameters")
@@ -1257,7 +1288,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
 
     test_size_n = int(len(data) * test_size / 100)
     if test_size_n < 1 or len(data) - test_size_n < 5:
-        st.error(f"❌ {len(data)} rows are too few for a {test_size}% test set: it needs at least 1 test row "
+        st.error(f"{len(data)} rows are too few for a {test_size}% test set: it needs at least 1 test row "
                  "and 5 training rows. Change the test size or use a longer series.")
         return
     train_df, test_df = train_test_split_ts(data, test_size=test_size_n)
@@ -1375,7 +1406,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
         params['input_size'] = input_size
 
     # Main area - Data Preview
-    st.header("📊 Data Overview")
+    st.header("Data Overview")
 
     col1, col2 = st.columns(2)
 
@@ -1409,7 +1440,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
             st.dataframe(data.tail(10))
 
     # Run Forecast Button
-    st.header("🚀 Run Forecast")
+    st.header("Run Forecast")
 
     if st.button("Run Forecast", type="primary", width="stretch"):
         with st.spinner(f"Running {strategy} with {module_type} - {model_type}..."):
@@ -1424,13 +1455,13 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
 
             if results is not None:
                 st.session_state.forecast_results = results
-                st.success("✅ Forecast completed successfully!")
+                st.success("Forecast completed successfully!")
 
     # Display Results
     if st.session_state.forecast_results is not None:
         results = st.session_state.forecast_results
 
-        st.header("📈 Forecast Results")
+        st.header("Forecast Results")
 
         # Metrics
         st.subheader("Performance Metrics")
@@ -1449,7 +1480,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
             st.dataframe(results['forecasts'])
 
         # Debug view - show alignment verification
-        with st.expander("🔍 Debug: Verify Data Alignment"):
+        with st.expander("Debug: Verify Data Alignment"):
             st.write("**First 5 rows of Test Set:**")
             st.dataframe(test_df.head(5))
             st.write("**First 5 rows of Forecast Results:**")
@@ -1457,7 +1488,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
             st.write("**Note:** The 'y' values from Test Set should match 'y_true' values in Forecast Results")
 
         # Download results
-        st.subheader("💾 Download Results")
+        st.subheader("Download Results")
         csv = results['forecasts'].to_csv(index=False)
         st.download_button(
             label="Download Forecast CSV",
@@ -1471,7 +1502,7 @@ def single_model_page(data: pd.DataFrame, metadata: dict, data_notes: List[str])
 
 def show_getting_started():
     # Show instructions if no data loaded
-    st.info("👈 Please load data from the sidebar to get started")
+    st.info("Please load data from the sidebar to get started")
 
     st.markdown("""
     ### Getting Started
@@ -1503,9 +1534,9 @@ def show_getting_started():
 
     | Module | One-step | Recursive | Direct |
     |--------|----------|-----------|--------|
-    | StatsForecast | ✅ | ✅ | ❌ |
-    | MLForecast | ✅ | ✅ | ✅ |
-    | NeuralForecast | ✅ | ✅ | ✅ |
+    | StatsForecast | Yes | Yes | No |
+    | MLForecast | Yes | Yes | Yes |
+    | NeuralForecast | Yes | Yes | Yes |
     """)
 
 

@@ -1,0 +1,13 @@
+# Base look of the app. The colors here are the default theme; choosing a sample dataset recolors the app
+# (see themes.py). Keep this file identical to the copies in the repository root and in nixtla_app/.
+[theme]
+base = "light"
+primaryColor = "#4757D6"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F6FB"
+textColor = "#1F2A44"
+font = "Nunito:https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap"
+headingFont = "Nunito:https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap"
+baseRadius = "0.75rem"
+buttonRadius = "full"
+showWidgetBorder = true

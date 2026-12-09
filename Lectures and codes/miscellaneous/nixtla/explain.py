@@ -74,7 +74,7 @@ in-sample, and out of sample even the SeasonalNaive model can score above 1. To 
 seasonal naive benchmark, compare it with the SeasonalNaive row when there is one.
 
 The user message says who the reader is and which sections to write. Use plain markdown: a short heading per \
-section, short paragraphs, a few bullets. No tables and no title line."""
+section, short paragraphs, a few bullets. No tables, no title line and no emojis."""
 
 
 class ExplanationError(RuntimeError):

@@ -160,22 +160,22 @@ streamlit run streamlit_app.py
 
 It opens in your browser at http://localhost:8501. The first choice in the sidebar is **Who is using the app?**
 
-**🙂 I'm new to forecasting** (the default) is for people with no forecasting background: pick your data (CSV upload
+**I'm new to forecasting** (the default) is for people with no forecasting background: pick your data (CSV upload
 or an example) and how far ahead to forecast, then **Make my forecast**. The app detects the frequency and the
 repeating pattern, tests five methods (ARIMA, exponential smoothing, same-as-last-season, LightGBM, N-HiTS) on
 past periods sized to the data, keeps the most accurate, forecasts ahead with it (with a likely range) and writes
 a plain-language explanation. The choices it makes are in `simple_mode.py`.
 
-**🧑‍🔬 I know forecasting** has every control, in two modes:
+**I know forecasting** has every control, in two modes:
 
-- **🏆 Compare models**: pick models from all three libraries (e.g. AutoARIMA, AutoETS, SeasonalNaive, LightGBM,
+- **Compare models**: pick models from all three libraries (e.g. AutoARIMA, AutoETS, SeasonalNaive, LightGBM,
   NHITS), a horizon and a number of back-test windows, then **Run back-test**. Each library's `cross_validation`
   runs over the same windows; the leaderboard averages MAE, RMSE, sMAPE and MASE over the windows and ranks the
   models, and a plot overlays the top 2-5. **Forecast ahead** fits any model on the whole series and forecasts
   past its end. **Save / load configuration** stores every setting as a JSON file.
-- **🔬 Single model**: one module, one model, one strategy, then **Run Forecast**.
+- **Single model**: one module, one model, one strategy, then **Run Forecast**.
 
-**🤖 Explain the results** asks Claude for a reading of the back-test, written for a forecasting student or, in
+**Explain the results** asks Claude for a reading of the back-test, written for a forecasting student or, in
 the new-to-forecasting mode, for a non-technical reader (automatically, as soon as the forecast is ready). It
 needs an Anthropic API key in `.streamlit/secrets.toml` next to `streamlit_app.py` (run `streamlit run` from this
 folder), never committed:
@@ -187,6 +187,15 @@ ANTHROPIC_API_KEY = "sk-ant-..."
 On Streamlit Cloud, paste the same line into the app's **Settings → Secrets**. Only summary statistics and the
 scores are sent, never the data itself; the panel shows the exact text. Each explanation costs a few cents, and
 each visitor can ask for at most 10 per session.
+
+**Look and feel.** The base theme (colors, the Nunito font, rounded corners) is in `.streamlit/config.toml`;
+keep the copies in the repository root and in `nixtla_app/.streamlit/` identical, since Streamlit reads the file
+from the folder it is started in. Each sample dataset has its own theme in `themes.py` (airline passengers: blue,
+white and yellow with an airplane; energy: green with a lightning bolt; retail: pink with a shopping bag;
+temperature: orange with a thermometer); uploads use the default indigo theme. A theme is a few colors and a
+drawing, so adding one is a new entry in `THEMES`. Streamlit cannot change its theme while running, so the app
+adds a small stylesheet on each run; it targets Streamlit's `data-testid` attributes, which a future Streamlit
+release could rename (the app would still work, just in the base colors).
 
 Stop it with `Ctrl+C` in the terminal. The back-test logic lives in `benchmark.py`, the input checks (broken CSV,
 no date column, text target, gaps, too few rows) in `data_checks.py`; neither imports Streamlit.
