@@ -7,7 +7,7 @@ attributes (stable between versions), never its generated class names. The illus
 as SVG, so they recolor with the theme and need no image files.
 """
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 
@@ -40,12 +40,19 @@ THEMES = {
 _DATASET_THEMES = {"AirPassengers": "airline", "Energy": "energy", "Retail": "retail", "Temperature": "temperature"}
 
 
-def theme_for(source: Optional[str], dataset: Optional[str]) -> Theme:
-    """The theme for the data the user picked: a sample dataset's own theme, else the default."""
+# The looks offered for an uploaded file: the sample datasets' themes under general names.
+UPLOAD_LOOKS = {"Plain": None, "Travel": "airline", "Energy": "energy", "Retail": "retail", "Weather": "temperature"}
+
+
+def theme_for(source: Optional[str], dataset: Optional[str], upload_look: Optional[str] = None) -> Theme:
+    """The theme for the data the user picked: a sample dataset's own theme, the look chosen for an
+    uploaded file (without the "Example: ..." label, since it is the user's own data), else the default."""
     if source == "Sample Dataset" and dataset:
         for prefix, key in _DATASET_THEMES.items():
             if dataset.startswith(prefix):
                 return THEMES[key]
+    if source == "Upload CSV" and UPLOAD_LOOKS.get(upload_look):
+        return replace(THEMES[UPLOAD_LOOKS[upload_look]], label="")
     return DEFAULT
 
 

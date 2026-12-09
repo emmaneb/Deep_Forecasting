@@ -192,7 +192,7 @@ each visitor can ask for at most 10 per session.
 keep the copies in the repository root and in `nixtla_app/.streamlit/` identical, since Streamlit reads the file
 from the folder it is started in. Each sample dataset has its own theme in `themes.py` (airline passengers: blue,
 white and yellow with an airplane; energy: green with a lightning bolt; retail: pink with a shopping bag;
-temperature: orange with a thermometer); uploads use the default indigo theme. A theme is a few colors and a
+temperature: orange with a thermometer). Uploads use the default indigo theme; once a file is uploaded, a **Choose a look** box under it offers Plain, Travel, Energy, Retail or Weather (the same themes, without the "Example" label). The choice is remembered for the next upload. A theme is a few colors and a
 drawing, so adding one is a new entry in `THEMES`. Streamlit cannot change its theme while running, so the app
 adds a small stylesheet on each run; it targets Streamlit's `data-testid` attributes, which a future Streamlit
 release could rename (the app would still work, just in the base colors).

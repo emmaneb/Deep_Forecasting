@@ -51,7 +51,7 @@ from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_M
 from explain import (AUDIENCE_PLAIN, AUDIENCE_STUDENT, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief,
                      stream_explanation)
 # Simple mode: the app picks the setup and the model, and says it in plain words
-from themes import Theme, banner_html, css as theme_css, logo_svg, theme_for
+from themes import UPLOAD_LOOKS, Theme, banner_html, css as theme_css, logo_svg, theme_for
 from simple_mode import (auto_config, freq_defaults, freq_unit, headline, max_simple_horizon, plain_description,
                          plain_name, plain_ranking)
 
@@ -426,6 +426,8 @@ def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, s
             help=("A spreadsheet saved as CSV with one column of dates and one column of numbers. "
                   "In Excel: File → Save As → CSV." if simple else
                   "A CSV with a date column and a numeric column. Comma, semicolon, tab or | delimited."))
+        if uploaded is not None:
+            upload_look_picker()
         wanted = st.session_state.get("cfg_csv_name")
         if uploaded is None:
             if wanted:
@@ -1151,8 +1153,20 @@ def active_theme() -> Theme:
     """The theme of the data chosen in the sidebar. Widget values are in session_state before the script
     reruns, so the right theme is known before the sidebar is drawn."""
     first = next(iter(DATASETS)) if SAMPLE_DATA_AVAILABLE else None
+    has_file = st.session_state.get("csv_upload") is not None  # the look applies only while a file is loaded
     return theme_for(st.session_state.get("cfg_data_source", "Sample Dataset"),
-                     st.session_state.get("cfg_dataset", first))
+                     st.session_state.get("cfg_dataset", first),
+                     st.session_state.get("upload_look") if has_file else None)
+
+
+def upload_look_picker():
+    """Shown under the file box once a file is uploaded. Streamlit forgets a widget's value while it is
+    hidden, so the choice is kept in upload_look and the widget is refilled from it each time."""
+    st.session_state.setdefault("upload_look", "Plain")
+    st.session_state["upload_look_widget"] = st.session_state["upload_look"]
+    st.sidebar.selectbox("Choose a look", list(UPLOAD_LOOKS), key="upload_look_widget",
+                         on_change=lambda: st.session_state.update(upload_look=st.session_state["upload_look_widget"]),
+                         help="Changes only the app's colors and picture, not the forecast.")
 
 
 def apply_theme() -> Theme:
