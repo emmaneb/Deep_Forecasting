@@ -182,10 +182,21 @@ def guess_columns(df: pd.DataFrame) -> Tuple[Optional[str], Optional[str]]:
             break
     value_col = None
     for c in df.columns:
-        if c != date_col and share_parsed(parse_numbers(df[c]), df[c]) >= MIN_PARSE_SHARE:
+        if (c != date_col and not _is_row_counter(df[c])
+                and share_parsed(parse_numbers(df[c]), df[c]) >= MIN_PARSE_SHARE):
             value_col = c
             break
     return date_col, value_col
+
+
+def _is_row_counter(s: pd.Series) -> bool:
+    """A column that only numbers the rows (0, 1, 2, ... or 1, 2, 3, ...), like the unnamed first column
+    pandas writes when a table is saved with its index. Never a good thing to forecast."""
+    values = pd.to_numeric(s, errors="coerce")
+    if len(values) < 3 or values.isna().any():
+        return False
+    steps = values.diff().dropna()
+    return bool((steps == 1).all() and values.iloc[0] in (0, 1))
 
 
 def _missing_code(y: pd.Series) -> Optional[float]:

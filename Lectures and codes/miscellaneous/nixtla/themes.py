@@ -120,6 +120,7 @@ def css(t: Theme) -> str:
 [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child {{ background-color: {p} !important; border-color: {p} !important; }}
 [data-testid="stCheckbox"][data-selected="true"] label > div:not([data-testid]) {{ background-color: {p} !important; border-color: {p} !important; }}
 [data-testid="stMultiSelectTagsContainer"] [data-tag] {{ background-color: {p} !important; }}
+[data-testid="stProgressBarTrack"] > div {{ background-color: {p} !important; }}
 [data-testid="stSlider"] [role="group"] > div > div:first-child {{ background-image: none !important; background-color: rgba(31,42,68,0.14) !important; }}
 [data-testid="stSlider"] div[style*="translate"] {{ background-color: {p} !important; }}
 [data-testid="stSliderThumbValue"], [data-testid="stSliderThumbValue"] p {{ color: {d} !important; }}

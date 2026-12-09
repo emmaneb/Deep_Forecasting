@@ -45,7 +45,7 @@ except ImportError as e:
 from data_checks import DataError, PreparedSeries, guess_columns, prepare_series, read_csv_safely
 from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_MODELS, STATS_MODELS,
                        evaluate_backtest, feasibility, forecast_future, largest_horizon, leaderboard,
-                       run_backtest, test_length)
+                       Progress, autoarima_minutes, run_backtest, slow_run_warnings, test_length)
 
 # "Explain the results": Claude writes a narrative of the leaderboard (needs ANTHROPIC_API_KEY)
 from explain import (AUDIENCE_PLAIN, AUDIENCE_STUDENT, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief,
@@ -762,6 +762,8 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
                 "(e.g. AutoARIMA + AutoETS + SeasonalNaive, LightGBM, NHITS).")
     if cfg.season_length > 52 and {"AutoARIMA", "AutoTheta"} & set(cfg.stats_models):
         st.warning(f"Season length {cfg.season_length} makes AutoARIMA/AutoTheta slow (a minute or more per window).")
+    for w in slow_run_warnings(len(data), cfg):
+        st.warning(f"**This run may be slow.** {w}")
     if problems:
         for p in problems:
             st.error(f"{p}")
@@ -770,7 +772,7 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
 
     if st.button("Run back-test", type="primary", width="stretch", disabled=bool(problems)):
         bar = st.progress(0.0, text="Starting…")
-        result = run_backtest(data, cfg, progress=lambda text, frac: bar.progress(frac, text=f"Running {text}…"))
+        result = run_backtest(data, cfg, progress=lambda p: bar.progress(p.fraction, text=expert_progress(p)))
         per_window = evaluate_backtest(result, data, cfg.season_length) if result.family else pd.DataFrame()
         bar.empty()
         st.session_state["backtest"] = {"cfg": cfg, "result": result, "per_window": per_window,
@@ -994,8 +996,27 @@ def future_section(data: pd.DataFrame, run: dict, board: pd.DataFrame):
 LEVEL_SIMPLE = "I'm new to forecasting"
 LEVEL_EXPERT = "I know forecasting"
 
-PLAIN_PROGRESS = {"StatsForecast": "Trying the statistical methods…", "MLForecast": "Trying machine learning…",
-                  "NeuralForecast": "Training a neural network (the slowest step)…", "Scoring": "Comparing the methods…"}
+def expert_progress(p: Progress) -> str:
+    if p.library == "Scoring":
+        return "Scoring the forecasts…"
+    return (f"Running {p.library}: {p.model} (model {p.number} of {p.total})"
+            + (f", {p.detail}" if p.detail else "") + "…")
+
+
+def simple_progress(p: Progress, m: int) -> str:
+    if p.library == "Scoring":
+        return "Comparing the methods…"
+    return (f"Testing method {p.number} of {p.total}: {plain_name(p.model, m)}"
+            + (f", {p.detail}" if p.detail else "") + "…")
+
+
+def simple_duration(n_rows: int, cfg: BacktestConfig) -> str:
+    """The run-time sentence for Simple mode: about a minute, unless ARIMA on a long history makes it longer."""
+    if slow_run_warnings(n_rows, cfg, extra_fits=1):
+        minutes = autoarima_minutes(n_rows) * (cfg.n_windows + 1)
+        return (f"**Your data is long ({n_rows:,} rows), so this may take about {minutes:.0f} minutes or more**, "
+                "mostly for one method (ARIMA). The progress bar shows which method it is on.")
+    return "This takes about a minute."
 
 
 def simple_sidebar(prepared: PreparedSeries, metadata: dict, signature: str) -> int:
@@ -1037,12 +1058,12 @@ def simple_page(prepared: PreparedSeries, metadata: dict, signature: str):
     st.markdown(f"The app will try **{len(cfg.all_models)} forecasting methods**, test each one on "
                 f"{cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of {horizon} {unit} it has not seen, "
                 f"keep the most accurate, and use it to forecast the next **{horizon} {unit}**. "
-                "This takes about a minute.")
+                + simple_duration(len(data), cfg))
     run = st.session_state.get("simple_run")
     if st.button("Make my forecast", type="primary", width="stretch"):
         bar = st.progress(0.0, text="Starting…")
-        result = run_backtest(data, cfg, progress=lambda text, frac: bar.progress(
-            frac, text=PLAIN_PROGRESS.get(text.split(":")[0], "Working…")))
+        result = run_backtest(data, cfg, progress=lambda p: bar.progress(
+            p.fraction, text=simple_progress(p, cfg.season_length)))
         if not result.family:
             bar.empty()
             st.error("None of the methods could forecast this data. Details: "

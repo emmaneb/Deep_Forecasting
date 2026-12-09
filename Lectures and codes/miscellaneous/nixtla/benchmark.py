@@ -229,6 +229,31 @@ def feasibility(n_rows: int, cfg: BacktestConfig) -> List[str]:
     return problems
 
 
+def autoarima_minutes(n_rows: int) -> float:
+    """Rough minutes for ONE AutoARIMA fit on n_rows. Measured on a laptop CPU (monthly sunspots: 600 rows
+    2 s, 3265 rows 255 s), the time grows about with the cube of the length. The free cloud server is slower."""
+    return 255 / 60 * (n_rows / 3265) ** 3
+
+
+def slow_run_warnings(n_rows: int, cfg: BacktestConfig, extra_fits: int = 0) -> List[str]:
+    """Warnings, as sentences, for settings that make a run very slow. extra_fits counts fits beyond the
+    back-test windows (Simple mode refits the best model once on all the data)."""
+    warnings_: List[str] = []
+    if "AutoARIMA" in cfg.stats_models:
+        fits = cfg.n_windows + extra_fits
+        minutes = autoarima_minutes(n_rows) * fits
+        if minutes >= 2:
+            warnings_.append(
+                f"AutoARIMA is slow on long series: with {n_rows:,} rows, each of its {fits} fits can take about "
+                f"{autoarima_minutes(n_rows):.0f} minute(s), so this run may take {minutes:.0f} minutes or more "
+                "(longer on the free cloud server). To speed it up, leave AutoARIMA out (AutoETS takes seconds "
+                "here) or use fewer windows.")
+    if cfg.neural_models and cfg.nn_max_steps > 1000:
+        warnings_.append(f"{cfg.nn_max_steps} training steps per neural network is a lot on a CPU; 100-500 is "
+                         "usually enough and much faster.")
+    return warnings_
+
+
 # --------------------------------------------------------------------------------------
 # The three cross_validation calls
 # --------------------------------------------------------------------------------------
@@ -270,7 +295,7 @@ def _ml_forecaster(cfg: BacktestConfig, names: List[str]):
     )
 
 
-def _neural_forecaster(cfg: BacktestConfig, names: List[str]):
+def _neural_forecaster(cfg: BacktestConfig, names: List[str], callbacks: Optional[list] = None):
     from neuralforecast import NeuralForecast
     from neuralforecast.models import LSTM, MLP, NHITS, RNN
     try:  # same accelerator choice (and Mac thread fix) as the full_pipeline module
@@ -281,6 +306,8 @@ def _neural_forecaster(cfg: BacktestConfig, names: List[str]):
     common = dict(h=cfg.horizon, input_size=cfg.nn_input_size, max_steps=cfg.nn_max_steps,
                   scaler_type="robust", random_seed=42, accelerator=accelerator,
                   enable_progress_bar=False, enable_model_summary=False, logger=False)
+    if callbacks:
+        common["callbacks"] = callbacks  # passed through to the Lightning Trainer
     make = {
         "NHITS": lambda: NHITS(**common),
         "MLP": lambda: MLP(**common, num_layers=2, hidden_size=64),
@@ -290,22 +317,52 @@ def _neural_forecaster(cfg: BacktestConfig, names: List[str]):
     return NeuralForecast(models=[make[name]() for name in names], freq=cfg.freq)
 
 
-def _stats_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
-    sf = _stats_forecaster(cfg, cfg.stats_models)
-    return sf.cross_validation(df=df, h=cfg.horizon, n_windows=cfg.n_windows, step_size=cfg.step_size)
+# Each library's models are cross-validated one at a time (same forecasts as all at once, since the models
+# are independent) so the app can say which model it is on. `step(model, fraction_done, detail)` reports.
+StepFn = Callable[[str, float, str], None]
+_CV_KEYS = ["unique_id", "ds", "cutoff", "y"]
 
 
-def _ml_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def _one_by_one(names: List[str], run_one: Callable[[str], pd.DataFrame], step: StepFn) -> pd.DataFrame:
+    merged = None
+    for name in names:
+        step(name, 0.0, "")
+        out = run_one(name)
+        out = out.reset_index() if "unique_id" not in out.columns else out
+        out = out[[c for c in _CV_KEYS + [name] if c in out.columns]]
+        merged = out if merged is None else merged.merge(out, on=_CV_KEYS, how="inner")
+    return merged
+
+
+def _stats_cv(df: pd.DataFrame, cfg: BacktestConfig, step: StepFn) -> pd.DataFrame:
+    return _one_by_one(cfg.stats_models, lambda name: _stats_forecaster(cfg, [name]).cross_validation(
+        df=df, h=cfg.horizon, n_windows=cfg.n_windows, step_size=cfg.step_size), step)
+
+
+def _ml_cv(df: pd.DataFrame, cfg: BacktestConfig, step: StepFn) -> pd.DataFrame:
     # Recursive: one one-step model per window, fed its own forecasts across the horizon.
-    return _ml_forecaster(cfg, cfg.ml_models).cross_validation(
-        df=df, n_windows=cfg.n_windows, h=cfg.horizon, step_size=cfg.step_size, refit=True)
+    return _one_by_one(cfg.ml_models, lambda name: _ml_forecaster(cfg, [name]).cross_validation(
+        df=df, n_windows=cfg.n_windows, h=cfg.horizon, step_size=cfg.step_size, refit=True), step)
 
 
-def _neural_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def _training_steps_callback(name: str, step: StepFn):
+    """A Lightning callback reporting 'training step k of n' about 20 times per training."""
+    import pytorch_lightning as pl
+
+    class ReportSteps(pl.Callback):
+        def on_train_batch_end(self, trainer, *args, **kwargs):
+            done, total = trainer.global_step, max(int(trainer.max_steps or 0), 1)
+            if done == total or done % max(1, total // 20) == 0:
+                step(name, min(done / total, 1.0), f"training step {done} of {total}")
+    return ReportSteps()
+
+
+def _neural_cv(df: pd.DataFrame, cfg: BacktestConfig, step: StepFn) -> pd.DataFrame:
     # Direct multi-output: each network outputs the whole horizon. Trained once (refit=False) on the
     # data before the first window, then slid across the windows with the real history as input.
-    return _neural_forecaster(cfg, cfg.neural_models).cross_validation(
-        df=df, n_windows=cfg.n_windows, step_size=cfg.step_size)
+    return _one_by_one(cfg.neural_models, lambda name: _neural_forecaster(
+        cfg, [name], callbacks=[_training_steps_callback(name, step)]).cross_validation(
+        df=df, n_windows=cfg.n_windows, step_size=cfg.step_size), step)
 
 
 LIBRARIES: List[Tuple[str, str, Callable]] = [
@@ -313,6 +370,17 @@ LIBRARIES: List[Tuple[str, str, Callable]] = [
     ("MLForecast", "ml_models", _ml_cv),
     ("NeuralForecast", "neural_models", _neural_cv),
 ]
+
+
+@dataclass
+class Progress:
+    """Where a back-test run is, for the progress bar."""
+    library: str        # "StatsForecast", "MLForecast", "NeuralForecast" or "Scoring"
+    model: str          # the model being run ("" while scoring)
+    number: int         # this model's place in the run, from 1
+    total: int          # models in the run
+    detail: str         # e.g. "training step 120 of 300", or ""
+    fraction: float     # of the whole run, 0 to 1
 
 
 @dataclass
@@ -324,7 +392,7 @@ class BacktestResult:
 
 
 def run_backtest(df: pd.DataFrame, cfg: BacktestConfig,
-                 progress: Optional[Callable[[str, float], None]] = None) -> BacktestResult:
+                 progress: Optional[Callable[[Progress], None]] = None) -> BacktestResult:
     """Run each library's cross_validation and merge the forecasts. A library that fails is
     reported in .errors; the others still count."""
     keys = ["unique_id", "ds", "cutoff", "y"]
@@ -333,12 +401,15 @@ def run_backtest(df: pd.DataFrame, cfg: BacktestConfig,
     seconds: Dict[str, float] = {}
     family: Dict[str, str] = {}
     todo = [lib for lib in LIBRARIES if getattr(cfg, lib[1])]
-    for i, (lib, attr, fn) in enumerate(todo):
-        if progress:
-            progress(f"{lib}: {', '.join(getattr(cfg, attr))}", i / len(todo))
+    order = [m for _, attr, _ in todo for m in getattr(cfg, attr)]  # every model, in run order
+    for lib, attr, fn in todo:
+        def step(model: str, inner: float, detail: str, lib=lib):
+            if progress:
+                k = order.index(model)
+                progress(Progress(lib, model, k + 1, len(order), detail, (k + inner) / len(order)))
         start = time.perf_counter()
         try:
-            out = fn(df[["unique_id", "ds", "y"]], cfg)
+            out = fn(df[["unique_id", "ds", "y"]], cfg, step)
             out = out.reset_index() if "unique_id" not in out.columns else out
             models = [m for m in getattr(cfg, attr) if m in out.columns]
             if not models:
@@ -354,7 +425,7 @@ def run_backtest(df: pd.DataFrame, cfg: BacktestConfig,
             errors[lib] = f"{type(e).__name__}: {msg}"
         seconds[lib] = time.perf_counter() - start
     if progress:
-        progress("Scoring", 1.0)
+        progress(Progress("Scoring", "", len(order), len(order), "", 1.0))
     if merged is None:
         merged = pd.DataFrame(columns=keys)
     return BacktestResult(cv=merged.sort_values(["cutoff", "ds"]).reset_index(drop=True),
