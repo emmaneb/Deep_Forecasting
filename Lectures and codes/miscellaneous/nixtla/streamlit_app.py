@@ -1059,6 +1059,8 @@ def simple_page(prepared: PreparedSeries, metadata: dict, signature: str):
                 f"{cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of {horizon} {unit} it has not seen, "
                 f"keep the most accurate, and use it to forecast the next **{horizon} {unit}**. "
                 + simple_duration(len(data), cfg))
+    for note in notes:  # what the app adjusted for this data (shorter tests, a method left out, ...)
+        st.caption(note)
     run = st.session_state.get("simple_run")
     if st.button("Make my forecast", type="primary", width="stretch"):
         bar = st.progress(0.0, text="Starting…")
@@ -1116,8 +1118,6 @@ def show_simple_results(data: pd.DataFrame, run: dict):
     st.plotly_chart(plot_future(data, future, best_name, unit), width="stretch")
     st.caption(f"The shaded band is the likely range: in the tests, {best_name} was within this distance of the real "
                "value 8 times out of 10. It is a rough guide, and the further ahead, the less certain the forecast.")
-    for note in run["notes"]:
-        st.caption(note)
     c1, c2 = st.columns([3, 1])
     with c1.expander("Forecast table"):
         st.dataframe(future_table(future), hide_index=True, width="stretch")

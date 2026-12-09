@@ -13,7 +13,10 @@ from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from benchmark import ML_MODELS, BacktestConfig, min_train_rows, test_length
+from benchmark import ML_MODELS, BacktestConfig, autoarima_minutes, min_train_rows, test_length
+
+# Above this estimated run time, Simple mode leaves ARIMA out (the other methods take about a minute together).
+MAX_ARIMA_MINUTES = 2
 
 # Typical season length and horizon for a frequency (by its first letters)
 FREQ_DEFAULTS = {"h": (24, 24), "D": (7, 14), "B": (5, 10), "W": (52, 8), "M": (12, 12),
@@ -123,6 +126,12 @@ def auto_config(n_rows: int, freq: str, horizon: int, metadata: Optional[dict] =
             if dropped:
                 notes.append(f"There is not enough history to try {' or '.join(dropped)} methods; "
                              "the statistical methods were tried.")
+            arima_minutes = autoarima_minutes(n_rows) * (n_windows + 1)  # the test periods + the final forecast
+            if "AutoARIMA" in cfg.stats_models and arima_minutes >= MAX_ARIMA_MINUTES:
+                cfg.stats_models.remove("AutoARIMA")
+                notes.append(f"ARIMA was left out: on a history this long ({n_rows:,} {freq_unit(freq, n_rows)}) it "
+                             f"would take about {arima_minutes:.0f} minutes, while the other methods take about a "
+                             "minute together. To include it anyway, switch to I know forecasting.")
             return cfg, notes
     return None, [f"Your data is too short to forecast {horizon} {freq_unit(freq, horizon)} ahead and still "
                   "test the methods on the past. Choose a shorter forecast or add more history."]
