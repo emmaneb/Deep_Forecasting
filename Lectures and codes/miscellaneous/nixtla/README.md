@@ -158,15 +158,25 @@ Each prints three examples (one step ahead, multi-step, multi-output) in a few s
 streamlit run streamlit_app.py
 ```
 
-It opens in your browser at http://localhost:8501. The app has two modes (top of the sidebar):
+It opens in your browser at http://localhost:8501. The first choice in the sidebar is **Who is using the app?**
+
+**🙂 I'm new to forecasting** (the default) is for people with no forecasting background: pick your data (CSV upload
+or an example) and how far ahead to forecast, then **Make my forecast**. The app detects the frequency and the
+repeating pattern, tests five methods (ARIMA, exponential smoothing, same-as-last-season, LightGBM, N-HiTS) on
+past periods sized to the data, keeps the most accurate, forecasts ahead with it (with a likely range) and writes
+a plain-language explanation. The choices it makes are in `simple_mode.py`.
+
+**🧑‍🔬 I know forecasting** has every control, in two modes:
 
 - **🏆 Compare models**: pick models from all three libraries (e.g. AutoARIMA, AutoETS, SeasonalNaive, LightGBM,
   NHITS), a horizon and a number of back-test windows, then **Run back-test**. Each library's `cross_validation`
   runs over the same windows; the leaderboard averages MAE, RMSE, sMAPE and MASE over the windows and ranks the
-  models, and a plot overlays the top 2-5. **Save / load configuration** stores every setting as a JSON file.
+  models, and a plot overlays the top 2-5. **Forecast ahead** fits any model on the whole series and forecasts
+  past its end. **Save / load configuration** stores every setting as a JSON file.
 - **🔬 Single model**: one module, one model, one strategy, then **Run Forecast**.
 
-**🤖 Explain the results** (under the leaderboard) asks Claude for a plain-language reading of the back-test. It
+**🤖 Explain the results** asks Claude for a reading of the back-test, written for a forecasting student or, in
+the new-to-forecasting mode, for a non-technical reader (automatically, as soon as the forecast is ready). It
 needs an Anthropic API key in `.streamlit/secrets.toml` next to `streamlit_app.py` (run `streamlit run` from this
 folder), never committed:
 

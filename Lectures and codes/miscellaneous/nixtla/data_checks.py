@@ -173,6 +173,15 @@ def infer_frequency(ds: pd.Series) -> Optional[str]:
     return best[0] if best else None
 
 
+def _unit_name(freq: str) -> str:
+    """'days', 'weeks', 'months'... for a pandas frequency, for messages."""
+    for prefix, unit in (("h", "hours"), ("D", "days"), ("B", "business days"), ("W", "weeks"),
+                         ("M", "months"), ("Q", "quarters"), ("Y", "years"), ("A", "years")):
+        if freq.upper().startswith(prefix.upper()):
+            return unit
+    return "periods"
+
+
 def prepare_series(df: pd.DataFrame, date_col: str, value_col: str,
                    unique_id: str = "series_1") -> PreparedSeries:
     """Validate the two chosen columns and return a regular, gap-free series."""
@@ -225,9 +234,11 @@ def prepare_series(df: pd.DataFrame, date_col: str, value_col: str,
         missing = len(grid) - len(out)
         if missing > 0:
             if missing / len(grid) > MAX_GAP_SHARE:
-                raise DataError(f"{missing} of {len(grid)} dates ({missing/len(grid):.0%}) are missing "
-                                f"for a '{freq}' series: too many to fill in. Fill the gaps or aggregate "
-                                "the data to a coarser frequency first.")
+                unit = _unit_name(freq)
+                raise DataError(f"Your dates have too many gaps: {missing} of the {len(grid)} {unit} between the "
+                                f"first and the last date ({missing/len(grid):.0%}) have no row, too many to fill in "
+                                f"automatically (frequency '{freq}'). Add the missing {unit}, or total your data "
+                                "by week or month first.")
             out = out.set_index("ds").reindex(grid).rename_axis("ds").reset_index()
             notes.append(f"{missing} missing date(s) in the '{freq}' calendar were added and their "
                          "values filled by linear interpolation.")

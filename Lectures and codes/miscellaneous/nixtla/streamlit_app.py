@@ -44,11 +44,15 @@ except ImportError as e:
 # Input checks and the multi-model back-test (no Streamlit inside, testable on their own)
 from data_checks import DataError, PreparedSeries, guess_columns, prepare_series, read_csv_safely
 from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_MODELS, STATS_MODELS,
-                       evaluate_backtest, feasibility, largest_horizon, leaderboard, run_backtest,
-                       test_length)
+                       evaluate_backtest, feasibility, forecast_future, largest_horizon, leaderboard,
+                       run_backtest, test_length)
 
 # "Explain the results": Claude writes a narrative of the leaderboard (needs ANTHROPIC_API_KEY)
-from explain import AUDIENCES, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief, stream_explanation
+from explain import (AUDIENCE_PLAIN, AUDIENCE_STUDENT, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief,
+                     stream_explanation)
+# Simple mode: the app picks the setup and the model, and says it in plain words
+from simple_mode import (auto_config, freq_defaults, freq_unit, headline, max_simple_horizon, plain_description,
+                         plain_name, plain_ranking)
 
 # Import sample data
 try:
@@ -383,13 +387,17 @@ def keep_valid(key: str, options: list, fallback):
         st.session_state[key] = fallback
 
 
-def sidebar_data() -> Optional[Tuple[PreparedSeries, dict, str]]:
+SOURCE_LABELS_SIMPLE = {"Upload CSV": "Upload my own file (CSV)", "Sample Dataset": "Try an example"}
+
+
+def sidebar_data(simple: bool = False) -> Optional[Tuple[PreparedSeries, dict, str]]:
     """Section 1 of the sidebar. Returns (prepared series, sample metadata, data signature),
     or None when there is no usable data yet. Every problem is reported, never raised."""
-    st.sidebar.subheader("1. Data Source")
+    st.sidebar.subheader("1. Your data" if simple else "1. Data Source")
     st.session_state.setdefault("cfg_data_source", "Sample Dataset")
     source = st.sidebar.radio(
-        "Choose data source:", ["Upload CSV", "Sample Dataset"], key="cfg_data_source",
+        "Where is your data?" if simple else "Choose data source:", ["Upload CSV", "Sample Dataset"],
+        key="cfg_data_source", format_func=(SOURCE_LABELS_SIMPLE.get if simple else str),
         help="Upload your own CSV file or use a pre-loaded example dataset")
 
     metadata: dict = {}
@@ -400,7 +408,7 @@ def sidebar_data() -> Optional[Tuple[PreparedSeries, dict, str]]:
             return None
         names = list(DATASETS.keys())
         keep_valid("cfg_dataset", names, names[0])
-        name = st.sidebar.selectbox("Select dataset:", names, key="cfg_dataset",
+        name = st.sidebar.selectbox("Example:" if simple else "Select dataset:", names, key="cfg_dataset",
                                     help="Pre-loaded example datasets")
         raw, metadata = get_sample_data(name)
         date_col, value_col, signature = "ds", "y", f"sample:{name}"
@@ -408,7 +416,9 @@ def sidebar_data() -> Optional[Tuple[PreparedSeries, dict, str]]:
     else:
         uploaded = st.sidebar.file_uploader(
             "Upload CSV file", type=["csv", "txt"], key="csv_upload",
-            help="A CSV with a date column and a numeric column. Comma, semicolon, tab or | delimited.")
+            help=("A spreadsheet saved as CSV with one column of dates and one column of numbers. "
+                  "In Excel: File → Save As → CSV." if simple else
+                  "A CSV with a date column and a numeric column. Comma, semicolon, tab or | delimited."))
         wanted = st.session_state.get("cfg_csv_name")
         if uploaded is None:
             if wanted:
@@ -435,8 +445,10 @@ def sidebar_data() -> Optional[Tuple[PreparedSeries, dict, str]]:
             return None
         keep_valid("cfg_date_col", columns, guess_date)
         keep_valid("cfg_value_col", columns, guess_value)
-        date_col = st.sidebar.selectbox("Select date column:", columns, key="cfg_date_col")
-        value_col = st.sidebar.selectbox("Select value column:", columns, key="cfg_value_col")
+        date_col = st.sidebar.selectbox("Which column has the dates?" if simple else "Select date column:",
+                                        columns, key="cfg_date_col")
+        value_col = st.sidebar.selectbox("Which column do you want to forecast?" if simple else "Select value column:",
+                                         columns, key="cfg_value_col")
         signature = f"csv:{uploaded.name}:{uploaded.size}:{date_col}:{value_col}"
         st.session_state["cfg_csv_name"] = uploaded.name
 
@@ -451,8 +463,8 @@ def sidebar_data() -> Optional[Tuple[PreparedSeries, dict, str]]:
     return prepared, metadata, signature
 
 
-def show_data_overview(data: pd.DataFrame, data_notes: List[str]):
-    st.header("📊 Data Overview")
+def show_data_overview(data: pd.DataFrame, data_notes: List[str], title: str = "📊 Data Overview"):
+    st.header(title)
     if data_notes:
         with st.expander(f"⚠️ {len(data_notes)} data check note(s): what was cleaned", expanded=True):
             for note in data_notes:
@@ -488,21 +500,9 @@ FREQ_CHOICES = {
     "QS": "Quarterly, start (QS)", "QE": "Quarterly, end (QE)",
     "YS": "Yearly, start (YS)", "YE": "Yearly, end (YE)",
 }
-# Typical season length and horizon for a frequency (by its first letters)
-FREQ_DEFAULTS = {"h": (24, 24), "D": (7, 14), "B": (5, 10), "W": (52, 8), "M": (12, 12),
-                 "Q": (4, 4), "Y": (1, 3), "A": (1, 3)}
-
 # Categorical slots 1-8 of the validated default palette (dataviz skill): fixed order, never cycled.
 SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 ACTUAL_COLOR = "#3d3d3d"
-
-
-def freq_defaults(freq: Optional[str]) -> Tuple[int, int]:
-    f = (freq or "MS").upper()
-    for prefix, values in FREQ_DEFAULTS.items():
-        if f.startswith(prefix.upper()):
-            return values
-    return 12, 12
 
 
 def apply_config(cfg: BacktestConfig):
@@ -680,7 +680,7 @@ def model_colors(cfg: BacktestConfig, top: List[str]) -> Dict[str, str]:
 
 
 def plot_top_models(data: pd.DataFrame, cv: pd.DataFrame, top: List[str], colors: Dict[str, str],
-                    cfg: BacktestConfig) -> go.Figure:
+                    cfg: BacktestConfig, names: Optional[Dict[str, str]] = None) -> go.Figure:
     """The actual series with every back-test window's forecasts of the top models."""
     cutoffs = sorted(cv["cutoff"].unique())
     first = data.index[data["ds"] == cutoffs[0]][0]
@@ -702,9 +702,10 @@ def plot_top_models(data: pd.DataFrame, cv: pd.DataFrame, top: List[str], colors
             window = cv[cv["cutoff"] == cutoff]
             xs += list(window["ds"]) + [None]
             ys += list(window[model]) + [None]
-        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"#{rank} {model}",
+        label = (names or {}).get(model, model)
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=f"#{rank} {label}",
                                  line=dict(color=colors[model], width=2),
-                                 hovertemplate=f"{model}: %{{y:.2f}}<extra></extra>"))
+                                 hovertemplate=f"{label}: %{{y:.2f}}<extra></extra>"))
     fig.update_layout(template="plotly_white", height=500, hovermode="x unified",
                       xaxis_title="Date", yaxis_title="Value",
                       legend=dict(orientation="h", yanchor="bottom", y=1.06, x=0),
@@ -813,7 +814,8 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
     st.subheader(f"{cfg.rank_metric} in each window")
     st.plotly_chart(plot_metric_by_window(per_window, top, colors, cfg.rank_metric), width="stretch")
 
-    explain_panel(data, run_cfg, board, per_window, result, cfg.rank_metric, run["run_id"])
+    future_section(data, run, board)
+    explain_panel(data, run_cfg, board, per_window, result, cfg.rank_metric, run["run_id"], AUDIENCE_STUDENT)
 
     with st.expander("Per-window metrics (all models)"):
         table = per_window.copy()
@@ -857,28 +859,40 @@ def anthropic_api_key() -> Optional[str]:
 
 
 def explain_panel(data: pd.DataFrame, run_cfg: BacktestConfig, board: pd.DataFrame, per_window: pd.DataFrame,
-                  result, rank_metric: str, run_id: str):
-    st.header("🤖 Explain the results")
+                  result, rank_metric: str, run_id: str, audience: str, auto: bool = False,
+                  plain_names: Optional[Dict[str, str]] = None, future: Optional[pd.DataFrame] = None,
+                  future_model: Optional[str] = None, heading: str = "🤖 Explain the results"):
+    """Claude's narrative of the run, for the audience chosen at the top of the sidebar. With auto=True
+    (simple mode) it is written as soon as the results appear; otherwise on a button press."""
+    st.header(heading)
     api_key = anthropic_api_key()
     if not api_key:
         st.info("AI explanations are off: no `ANTHROPIC_API_KEY` was found. Add it to `.streamlit/secrets.toml` "
                 "(locally) or to the app's **Settings → Secrets** on Streamlit Cloud.")
         return
 
-    audience = st.radio("Explain for:", list(AUDIENCES), horizontal=True, key="explain_audience")
     series_label = (run_cfg.dataset_name if run_cfg.data_source == "Sample Dataset"
                     else f"{run_cfg.csv_name} (column '{run_cfg.value_col}')")
-    brief = build_brief(series_label, data, run_cfg, board, per_window, result.errors, rank_metric)
+    brief = build_brief(series_label, data, run_cfg, board, per_window, result.errors, rank_metric,
+                        plain_names=plain_names, future=future, future_model=future_model)
     cache = st.session_state.setdefault("explanations", {})
+    failed = st.session_state.setdefault("explanations_failed", set())
     key = (run_id, rank_metric, audience)
     used = st.session_state.get("explanations_used", 0)
+    at_cap = used >= MAX_EXPLANATIONS_PER_SESSION
 
-    label = "Regenerate the explanation" if key in cache else "Explain these results"
-    clicked = st.button(label, type="secondary" if key in cache else "primary", disabled=used >= MAX_EXPLANATIONS_PER_SESSION)
-    if used >= MAX_EXPLANATIONS_PER_SESSION:
+    if key in cache:
+        with st.container(border=True):
+            st.markdown(cache[key])
+        st.caption(f"Written by Claude ({EXPLAIN_MODEL}) from the results and summary statistics; the data itself "
+                   "is not sent. AI can make mistakes: check the figures against the results above.")
+
+    label = "Rewrite the explanation" if key in cache else "Explain these results"
+    clicked = st.button(label, type="secondary" if key in cache else "primary", disabled=at_cap, key=f"explain_{audience}")
+    if at_cap:
         st.caption(f"The limit of {MAX_EXPLANATIONS_PER_SESSION} explanations per session is reached. Reload the page to start a new session.")
 
-    if clicked:
+    if clicked or (auto and key not in cache and key not in failed and not at_cap):
         st.session_state["explanations_used"] = used + 1
         with st.container(border=True):
             try:
@@ -887,17 +901,12 @@ def explain_panel(data: pd.DataFrame, run_cfg: BacktestConfig, board: pd.DataFra
                     first = next(stream, "")       # wait for the first words inside the spinner
                 text = st.write_stream(_prepend(first, stream))
             except ExplanationError as e:
+                failed.add(key)                    # no automatic retry loop; the button retries
                 st.error(f"❌ {e}")
                 return
+        failed.discard(key)
         cache[key] = text if isinstance(text, str) else "".join(map(str, text))
-        st.rerun()  # redraw from the cache, with the button now reading "Regenerate"
-    if key in cache:
-        with st.container(border=True):
-            st.markdown(cache[key])
-
-    if key in cache:
-        st.caption(f"Written by Claude ({EXPLAIN_MODEL}) from the leaderboard and summary statistics; the data itself "
-                   "is not sent. AI can make mistakes: check the figures against the leaderboard above.")
+        st.rerun()  # redraw from the cache, with the button now reading "Rewrite"
     with st.expander("What is sent to Claude"):
         st.code(brief, language="markdown")
 
@@ -906,6 +915,222 @@ def _prepend(first: str, rest):
     if first:
         yield first
     yield from rest
+
+
+# ======================================================================================
+# Forecasting ahead with one model (both modes)
+# ======================================================================================
+def plot_future(data: pd.DataFrame, future: pd.DataFrame, label: str, unit: str) -> go.Figure:
+    """Recent history, the forecast and its likely range."""
+    shown = data.iloc[-max(3 * len(future), 36):]
+    last = shown.iloc[-1]
+    fig = go.Figure()
+    if "low" in future:
+        fig.add_trace(go.Scatter(x=list(future["ds"]) + list(future["ds"][::-1]),
+                                 y=list(future["high"]) + list(future["low"][::-1]),
+                                 fill="toself", fillcolor="rgba(37,125,224,0.15)", line=dict(width=0),
+                                 name="Likely range (80%)", hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=shown["ds"], y=shown["y"], mode="lines", name="Actual",
+                             line=dict(color=ACTUAL_COLOR, width=2)))
+    fig.add_trace(go.Scatter(x=[last["ds"], *future["ds"]], y=[last["y"], *future["forecast"]],
+                             mode="lines", name=f"Forecast ({label})", line=dict(color=SERIES_COLORS[0], width=2.5),
+                             hovertemplate="Forecast: %{y:.2f}<extra></extra>"))
+    fig.add_vline(x=last["ds"], line=dict(color="#8c8c8c", width=1, dash="dot"))
+    fig.update_layout(template="plotly_white", height=460, hovermode="x unified", xaxis_title="Date",
+                      yaxis_title="Value", legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+                      margin=dict(t=40))
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(gridcolor="#ececec")
+    return fig
+
+
+def future_table(future: pd.DataFrame) -> pd.DataFrame:
+    out = pd.DataFrame({"Date": future["ds"].dt.date, "Forecast": future["forecast"].round(2)})
+    if "low" in future:
+        out["Likely low"] = future["low"].round(2)
+        out["Likely high"] = future["high"].round(2)
+    return out
+
+
+def future_section(data: pd.DataFrame, run: dict, board: pd.DataFrame):
+    """Expert mode: forecast past the end of the data with any model from the leaderboard."""
+    run_cfg, result = run["cfg"], run["result"]
+    st.header("🔮 Forecast ahead")
+    models = board["Model"].tolist()
+    keep_valid("future_model", models, models[0])
+    rank = dict(zip(board["Model"], board["Rank"]))
+    model = st.selectbox(f"Fit on all {len(data)} rows and forecast the next {run_cfg.horizon} periods with:",
+                         models, key="future_model", format_func=lambda m: f"#{rank[m]} {m}")
+    cache = st.session_state.setdefault("futures", {})
+    key = (run["run_id"], model)
+    if st.button(f"Forecast with {model}", key="future_go"):
+        try:
+            with st.spinner(f"Fitting {model} on the whole series…"):
+                cache[key] = forecast_future(data, run_cfg, model, result.family[model], cv=result.cv)
+        except Exception as e:
+            st.error(f"❌ {model} could not forecast: {type(e).__name__}: {e}")
+    if key in cache:
+        future = cache[key]
+        st.plotly_chart(plot_future(data, future, model, freq_unit(run_cfg.freq)), width="stretch")
+        st.caption("Likely range: the forecast ± the size of miss this model stayed within 80% of the time in "
+                   "the back-test windows. It is a rough guide and does not widen further ahead.")
+        with st.expander("Forecast table"):
+            st.dataframe(future_table(future), hide_index=True, width="stretch")
+        st.download_button("Forecast CSV", future_table(future).to_csv(index=False), f"forecast_{model}.csv", "text/csv")
+
+
+# ======================================================================================
+# Simple mode: for people new to forecasting (simple_mode.py)
+# ======================================================================================
+LEVEL_SIMPLE = "🙂 I'm new to forecasting"
+LEVEL_EXPERT = "🧑‍🔬 I know forecasting"
+
+PLAIN_PROGRESS = {"StatsForecast": "Trying the statistical methods…", "MLForecast": "Trying machine learning…",
+                  "NeuralForecast": "Training a neural network (the slowest step)…", "Scoring": "Comparing the methods…"}
+
+
+def simple_sidebar(prepared: PreparedSeries, metadata: dict, signature: str) -> int:
+    """Section 2 in simple mode: only how far ahead to forecast."""
+    n, freq = len(prepared.df), prepared.freq
+    top = max_simple_horizon(n)
+    if st.session_state.get("_simple_sig") != signature or "simple_horizon" not in st.session_state:
+        st.session_state["_simple_sig"] = signature
+        default = int(metadata.get("recommended_horizon", freq_defaults(freq)[1]))
+        st.session_state["simple_horizon"] = max(1, min(default, top))
+    st.session_state["simple_horizon"] = max(1, min(int(st.session_state["simple_horizon"]), top))
+    st.sidebar.subheader("2. How far ahead?")
+    return int(st.sidebar.number_input(
+        f"Forecast the next … {freq_unit(freq)}", min_value=1, max_value=top, step=1, key="simple_horizon",
+        help=f"Up to {top} {freq_unit(freq, top)}: a third of your history, so the methods can be tested on the rest."))
+
+
+def simple_page(prepared: PreparedSeries, metadata: dict, signature: str):
+    data = prepared.df
+    if prepared.freq is None:
+        st.error("❌ The dates are not evenly spaced (for example, some days or months are missing in an irregular "
+                 "way), so the app cannot tell how often the data was recorded. Make sure there is one row per day, "
+                 "week, month… and try again.")
+        return
+    horizon = simple_sidebar(prepared, metadata, signature)
+    unit = freq_unit(prepared.freq, horizon)
+    show_data_overview(data[["ds", "y"]], prepared.warnings, title="📊 Your data")
+
+    cfg, notes = auto_config(len(data), prepared.freq, horizon, metadata)
+    if cfg is None:
+        st.error(f"❌ {notes[0]}")
+        return
+    cfg.data_source = st.session_state.get("cfg_data_source", "Sample Dataset")
+    cfg.dataset_name = st.session_state.get("cfg_dataset") if cfg.data_source == "Sample Dataset" else None
+    cfg.csv_name = st.session_state.get("cfg_csv_name") if cfg.data_source == "Upload CSV" else None
+    cfg.value_col = st.session_state.get("cfg_value_col") if cfg.data_source == "Upload CSV" else "y"
+
+    st.header("🔮 Forecast")
+    st.markdown(f"The app will try **{len(cfg.all_models)} forecasting methods**, test each one on "
+                f"{cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of {horizon} {unit} it has not seen, "
+                f"keep the most accurate, and use it to forecast the next **{horizon} {unit}**. "
+                "This takes about a minute.")
+    run = st.session_state.get("simple_run")
+    if st.button("🔮 Make my forecast", type="primary", width="stretch"):
+        bar = st.progress(0.0, text="Starting…")
+        result = run_backtest(data, cfg, progress=lambda text, frac: bar.progress(
+            frac, text=PLAIN_PROGRESS.get(text.split(":")[0], "Working…")))
+        if not result.family:
+            bar.empty()
+            st.error("❌ None of the methods could forecast this data. Details: "
+                     + "; ".join(f"{k}: {v}" for k, v in result.errors.items()))
+            return
+        per_window = evaluate_backtest(result, data, cfg.season_length)
+        board = leaderboard(per_window, result.family, "MASE")
+        best = board["Model"].iloc[0]
+        bar.progress(1.0, text=f"Making your forecast with {plain_name(best, cfg.season_length)}…")
+        try:
+            future = forecast_future(data, cfg, best, result.family[best], cv=result.cv)
+        except Exception as e:
+            bar.empty()
+            st.error(f"❌ The best method could not make the final forecast ({type(e).__name__}: {e}).")
+            return
+        bar.empty()
+        run = {"cfg": cfg, "result": result, "per_window": per_window, "board": board, "future": future,
+               "notes": notes, "signature": signature, "horizon": horizon, "run_id": uuid.uuid4().hex}
+        st.session_state["simple_run"] = run
+
+    if run is None:
+        return
+    if run["signature"] != signature or run["horizon"] != horizon:
+        st.info("Your data or the forecast length changed. Press **Make my forecast** to update the results.")
+        return
+    show_simple_results(data, run)
+
+
+def show_simple_results(data: pd.DataFrame, run: dict):
+    cfg, result, per_window, board, future = run["cfg"], run["result"], run["per_window"], run["board"], run["future"]
+    m = cfg.season_length
+    hl = headline(board, per_window, m)
+    unit = freq_unit(cfg.freq, cfg.horizon)
+    best_name = plain_name(hl.best, m)
+    bench_name = plain_name("SeasonalNaive", m)
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Best method", best_name, help=plain_description(hl.best, m))
+    c2.metric("Typical error", f"± {hl.typical_error:,.4g}", f"{hl.typical_error_pct:.1f}% of the actual value",
+              delta_color="off", help="How far its forecasts were from what really happened, on average, in the tests.")
+    if hl.vs_benchmark is not None:
+        c3.metric(f"vs. “{bench_name}”", f"{abs(hl.vs_benchmark):.0%} {'better' if hl.vs_benchmark >= 0 else 'worse'}",
+                  help=f"Compared with the simplest possible forecast: {plain_description('SeasonalNaive', m)}.")
+    else:
+        c3.metric("Simplest method won", "Yes", help="Repeating past values beat every model on this data.")
+    c4.metric("Confidence", {"High": "🟢 High", "Medium": "🟡 Medium", "Low": "🟠 Low"}[hl.confidence],
+              help="How sure we are that this is the best method: " + hl.confidence_reason + ".")
+    st.caption(f"Confidence is **{hl.confidence.lower()}** because {hl.confidence_reason}.")
+
+    st.plotly_chart(plot_future(data, future, best_name, unit), width="stretch")
+    st.caption(f"The shaded band is the likely range: in the tests, {best_name} was within this distance of the real "
+               "value 8 times out of 10. It is a rough guide, and the further ahead, the less certain the forecast.")
+    for note in run["notes"]:
+        st.caption(f"ℹ️ {note}")
+    c1, c2 = st.columns([3, 1])
+    with c1.expander("Forecast table"):
+        st.dataframe(future_table(future), hide_index=True, width="stretch")
+    c2.download_button("Download forecast (CSV)", future_table(future).to_csv(index=False), "forecast.csv",
+                       "text/csv", width="stretch")
+
+    names = {model: plain_name(model, m) for model in board["Model"]}
+    explain_panel(data, cfg, board, per_window, result, "MASE", run["run_id"], AUDIENCE_PLAIN, auto=True,
+                  plain_names=names, future=future, future_model=best_name, heading="🤖 What this means")
+
+    with st.expander("How the app picked this method"):
+        st.markdown(f"Each method forecast {cfg.n_windows} past stretch{'es' if cfg.n_windows > 1 else ''} of "
+                    f"{cfg.horizon} {unit} without seeing them; the most accurate on average was kept.")
+        st.dataframe(plain_ranking(board, m), hide_index=True, width="stretch")
+        top = board["Model"].head(3).tolist()
+        st.plotly_chart(plot_top_models(data, result.cv, top, model_colors(cfg, top), cfg, names=names),
+                        width="stretch")
+        st.caption("Shaded: the past stretches the methods were tested on; each line is a method's forecast of it.")
+        for lib, err in result.errors.items():
+            st.caption(f"⚠️ One group of methods ({lib}) could not run on this data and was skipped.")
+    st.caption("Want to choose the methods and test settings yourself? Switch to **I know forecasting** at the "
+               "top of the sidebar.")
+
+
+def show_getting_started_simple():
+    st.info("👈 Choose your data in the sidebar to get started.")
+    st.markdown("""
+### How it works
+
+1. **Your data:** upload a spreadsheet saved as CSV with one column of **dates** and one column of **numbers**
+   (sales, visitors, energy use…), or try an example.
+2. **How far ahead:** choose how many days, weeks or months to forecast.
+3. **Make my forecast:** the app tries several forecasting methods, tests each one on your own past data,
+   keeps the most accurate and explains the result in plain words.
+
+Your file should look like this:
+
+| date       | sales |
+|------------|-------|
+| 2024-01-01 | 1200  |
+| 2024-02-01 | 1350  |
+| 2024-03-01 | 1280  |
+""")
 
 
 # ======================================================================================
@@ -919,6 +1144,22 @@ def main():
     """Main Streamlit app"""
     initialize_session_state()
 
+    st.sidebar.header("⚙️ Configuration")
+    level = st.sidebar.radio(
+        "Who is using the app?", [LEVEL_SIMPLE, LEVEL_EXPERT], key="user_level",
+        help="New to forecasting: the app picks the best method for you and explains everything in plain words. "
+             "Know forecasting: choose the models, back-test windows and metrics yourself.")
+    if level == LEVEL_SIMPLE:
+        st.title("📈 Forecast your data")
+        st.markdown("Upload your numbers (sales, visitors, energy use…) and get a forecast. The app tests several "
+                    "forecasting methods on your own past data, keeps the most accurate one, and explains what it found.")
+        loaded = sidebar_data(simple=True)
+        if loaded is None:
+            show_getting_started_simple()
+            return
+        simple_page(*loaded)
+        return
+
     st.title("📈 Time Series Forecasting App")
     st.markdown("""
     This app supports three forecasting paradigms using Nixtla's ecosystem:
@@ -930,7 +1171,6 @@ def main():
     **Single model** runs one model at one horizon.
     """)
 
-    st.sidebar.header("⚙️ Configuration")
     mode = st.sidebar.radio("Mode:", [MODE_COMPARE, MODE_SINGLE], key="app_mode")
     save_slot = config_loader() if mode == MODE_COMPARE else None
 

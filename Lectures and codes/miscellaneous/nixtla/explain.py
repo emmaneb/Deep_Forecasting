@@ -11,23 +11,56 @@ No Streamlit in here: the app calls build_brief, then stream_explanation, and sh
 
 from __future__ import annotations
 
-from typing import Dict, Iterator
+from typing import Dict, Iterator, Optional
 
 import numpy as np
 import pandas as pd
 
 MODEL = "claude-opus-5-5"
 
+AUDIENCE_STUDENT = "Forecasting student"
+AUDIENCE_PLAIN = "Non-technical reader"
+
+# Per audience: who reads it, and the sections to write (the shared rules are in SYSTEM_PROMPT).
 AUDIENCES = {
-    "Forecasting student": "The reader is a student in a time-series forecasting course: they know what "
-                           "ARIMA, ETS, gradient boosting and neural networks are. Use the technical terms.",
-    "Non-technical reader": "The reader has no statistics background (for example a manager). Avoid jargon; "
-                            "when a model or metric name is needed, say in a few words what it is.",
+    AUDIENCE_STUDENT: """The reader is a student in a time-series forecasting course: they know what ARIMA, ETS, \
+gradient boosting and neural networks are. Use the technical terms and the metric names.
+
+Cover these, in this order, each under a short markdown heading:
+1. Verdict: which model or models did best on the ranking metric, by how much, and how sure one can be.
+2. What the scores say: how the models compare, which beat the seasonal naive benchmark, which struggled.
+3. Consistency: how the ranking held up across the windows (windows won, spread).
+4. Why: plausible reasons tied to the series (trend, seasonality, length) and to how each library was run \
+(for example tree models with or without differencing, networks trained once on few rows). Present these as \
+likely explanations, not facts.
+5. Next steps: two to four concrete things to try or check.
+
+Write 250-450 words.""",
+    AUDIENCE_PLAIN: """The reader has no statistics background (for example a small-business owner or a manager) \
+and uploaded their own data to get a forecast. The app tried several methods, tested each on past periods it had \
+not seen, kept the most accurate one and used it for the forecast in the brief. Write for them:
+- Use the plain method names from the brief, never the code names (say "Exponential smoothing", not "AutoETS").
+- No metric names or abbreviations (no MAE, RMSE, sMAPE, MASE, "back-test", "cutoff", "horizon"). Say "typical \
+error", "off by about ...", "test periods", "how far ahead".
+- Give amounts in the units of their data, rounded sensibly, and dates as months or days they recognise.
+
+Cover these, in this order, each under a short markdown heading:
+1. The short answer: what the forecast says in one or two sentences (level, direction, the range).
+2. How accurate it is: the typical error of the chosen method in their units and in percent, and how much better it \
+did than the simple "same as last season" (or "same as last value") benchmark.
+3. How much to trust it: how consistently the chosen method won across the test periods, whether another method \
+came close, and what the likely range means.
+4. What could change it: one to three things in the data (the trend, the repeating pattern, unusual periods) that \
+the forecast depends on.
+5. What you could do next: two or three practical steps (for example add more history, check unusual periods, \
+re-run when new data arrives).
+
+Write 200-350 words.""",
 }
 
 SYSTEM_PROMPT = """You explain the results of a time-series forecasting back-test run in a Streamlit app. The user \
-gives you a brief: a summary of the series, the back-test setup, and the scores of every model. Your answer is \
-shown in the app's "Explain the results" panel, right under the leaderboard.
+gives you a brief: a summary of the series, the back-test setup, the scores of every model and sometimes the \
+forecast of the chosen model. Your answer is shown in the app's "Explain the results" panel.
 
 Ground every claim in the brief and quote the figures you rely on. Do not invent numbers, dates, model settings \
 or properties of the series that the brief does not give. When models are close (their average scores differ by \
@@ -40,16 +73,8 @@ naive forecast makes on the training data (in-sample): below 1 means smaller err
 in-sample, and out of sample even the SeasonalNaive model can score above 1. To judge whether a model beats the \
 seasonal naive benchmark, compare it with the SeasonalNaive row when there is one.
 
-Cover these, in this order, each under a short markdown heading:
-1. Verdict: which model or models did best on the ranking metric, by how much, and how sure one can be.
-2. What the scores say: how the models compare, which beat the seasonal naive benchmark, which struggled.
-3. Consistency: how the ranking held up across the windows (windows won, spread).
-4. Why: plausible reasons tied to the series (trend, seasonality, length) and to how each library was run \
-(for example tree models with or without differencing, networks trained once on few rows). Present these as \
-likely explanations, not facts.
-5. Next steps: two to four concrete things to try or check.
-
-Write 250-450 words of plain markdown: headings, short paragraphs, a few bullets. No tables and no title line."""
+The user message says who the reader is and which sections to write. Use plain markdown: a short heading per \
+section, short paragraphs, a few bullets. No tables and no title line."""
 
 
 class ExplanationError(RuntimeError):
@@ -83,8 +108,10 @@ def _series_traits(data: pd.DataFrame, season_length: int) -> Dict[str, str]:
 
 
 def build_brief(series_label: str, data: pd.DataFrame, cfg, board: pd.DataFrame, per_window: pd.DataFrame,
-                errors: Dict[str, str], rank_metric: str) -> str:
-    """The text sent to Claude: everything it needs, and no raw data."""
+                errors: Dict[str, str], rank_metric: str, plain_names: Optional[Dict[str, str]] = None,
+                future: Optional[pd.DataFrame] = None, future_model: Optional[str] = None) -> str:
+    """The text sent to Claude: everything it needs, and no raw data. plain_names (model -> plain name) and
+    the chosen model's future forecast are added for the non-technical reader."""
     lines = [f"## Series: {series_label}"]
     lines += [f"- {k}: {v}" for k, v in _series_traits(data, cfg.season_length).items()]
     lines += [f"- frequency: {cfg.freq}", f"- season length: {cfg.season_length}", ""]
@@ -111,6 +138,22 @@ def build_brief(series_label: str, data: pd.DataFrame, cfg, board: pd.DataFrame,
     table = per_window[per_window["metric"] == rank_metric].drop(columns="metric").copy()
     table["cutoff"] = pd.to_datetime(table["cutoff"]).dt.date
     lines.append(table.set_index("cutoff").round(4).to_string())
+    if plain_names:
+        lines += ["", "## Plain names of the methods (use these for this reader)"]
+        lines += [f"- {model}: {name}" for model, name in plain_names.items()]
+    if future is not None and future_model:
+        lines += ["", f"## Forecast of the chosen model ({future_model}), fitted on all the data",
+                  f"- {len(future)} periods from {future['ds'].iloc[0].date()} to {future['ds'].iloc[-1].date()}",
+                  f"- last actual value: {data['y'].iloc[-1]:.4g} on {data['ds'].iloc[-1].date()}",
+                  f"- forecast: first {future['forecast'].iloc[0]:.4g}, last {future['forecast'].iloc[-1]:.4g}, "
+                  f"average {future['forecast'].mean():.4g}, min {future['forecast'].min():.4g}, max {future['forecast'].max():.4g}"]
+        if "low" in future:
+            width = float((future["high"] - future["forecast"]).iloc[0])
+            lines.append(f"- likely range: the forecast plus or minus {width:.4g} (the model's misses stayed within "
+                         "this 80% of the time in the test periods; it does not widen further ahead)")
+        same_period = data[data["ds"].isin(future["ds"] - pd.DateOffset(years=1))]
+        if len(same_period) == len(future):
+            lines.append(f"- same periods one year earlier: average {same_period['y'].mean():.4g}")
     if errors:
         lines += ["", "## Libraries that failed (left out of the leaderboard)"]
         lines += [f"- {lib}: {err}" for lib, err in errors.items()]

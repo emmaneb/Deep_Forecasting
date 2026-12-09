@@ -232,7 +232,7 @@ def feasibility(n_rows: int, cfg: BacktestConfig) -> List[str]:
 # --------------------------------------------------------------------------------------
 # The three cross_validation calls
 # --------------------------------------------------------------------------------------
-def _stats_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def _stats_forecaster(cfg: BacktestConfig, names: List[str]):
     from statsforecast import StatsForecast
     from statsforecast.models import (AutoARIMA, AutoETS, AutoTheta, HistoricAverage,
                                       Naive, SeasonalNaive)
@@ -245,11 +245,10 @@ def _stats_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
         "Naive": lambda: Naive(),
         "HistoricAverage": lambda: HistoricAverage(),
     }
-    sf = StatsForecast(models=[make[name]() for name in cfg.stats_models], freq=cfg.freq, n_jobs=1)
-    return sf.cross_validation(df=df, h=cfg.horizon, n_windows=cfg.n_windows, step_size=cfg.step_size)
+    return StatsForecast(models=[make[name]() for name in names], freq=cfg.freq, n_jobs=1)
 
 
-def _ml_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def _ml_forecaster(cfg: BacktestConfig, names: List[str]):
     from mlforecast import MLForecast
     from mlforecast.target_transforms import Differences
     from sklearn.ensemble import RandomForestRegressor
@@ -263,18 +262,15 @@ def _ml_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
                                                       random_state=42, n_jobs=1),
         "LinearRegression": lambda: LinearRegression(),
     }
-    mlf = MLForecast(
-        models={name: make[name]() for name in cfg.ml_models},
+    return MLForecast(
+        models={name: make[name]() for name in names},
         freq=cfg.freq,
         lags=cfg.ml_lags,
         target_transforms=[Differences([1])] if cfg.ml_difference else None,
     )
-    # Recursive: one one-step model per window, fed its own forecasts across the horizon.
-    return mlf.cross_validation(df=df, n_windows=cfg.n_windows, h=cfg.horizon,
-                                step_size=cfg.step_size, refit=True)
 
 
-def _neural_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+def _neural_forecaster(cfg: BacktestConfig, names: List[str]):
     from neuralforecast import NeuralForecast
     from neuralforecast.models import LSTM, MLP, NHITS, RNN
     try:  # same accelerator choice (and Mac thread fix) as the full_pipeline module
@@ -291,10 +287,25 @@ def _neural_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
         "LSTM": lambda: LSTM(**common, encoder_hidden_size=32, decoder_hidden_size=32),
         "RNN": lambda: RNN(**common, encoder_hidden_size=32, decoder_hidden_size=32),
     }
-    nf = NeuralForecast(models=[make[name]() for name in cfg.neural_models], freq=cfg.freq)
+    return NeuralForecast(models=[make[name]() for name in names], freq=cfg.freq)
+
+
+def _stats_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+    sf = _stats_forecaster(cfg, cfg.stats_models)
+    return sf.cross_validation(df=df, h=cfg.horizon, n_windows=cfg.n_windows, step_size=cfg.step_size)
+
+
+def _ml_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+    # Recursive: one one-step model per window, fed its own forecasts across the horizon.
+    return _ml_forecaster(cfg, cfg.ml_models).cross_validation(
+        df=df, n_windows=cfg.n_windows, h=cfg.horizon, step_size=cfg.step_size, refit=True)
+
+
+def _neural_cv(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
     # Direct multi-output: each network outputs the whole horizon. Trained once (refit=False) on the
     # data before the first window, then slid across the windows with the real history as input.
-    return nf.cross_validation(df=df, n_windows=cfg.n_windows, step_size=cfg.step_size)
+    return _neural_forecaster(cfg, cfg.neural_models).cross_validation(
+        df=df, n_windows=cfg.n_windows, step_size=cfg.step_size)
 
 
 LIBRARIES: List[Tuple[str, str, Callable]] = [
@@ -395,3 +406,35 @@ def leaderboard(per_window: pd.DataFrame, family: Dict[str, str], rank_metric: s
     board.insert(0, "Rank", board[rank_metric].rank(method="min").astype("Int64"))
     board.index.name = "Model"
     return board.reset_index()
+
+
+# --------------------------------------------------------------------------------------
+# Forecasting the future with one model
+# --------------------------------------------------------------------------------------
+def forecast_future(df: pd.DataFrame, cfg: BacktestConfig, model: str, library: str,
+                    cv: Optional[pd.DataFrame] = None, coverage: float = 0.8) -> pd.DataFrame:
+    """Fit `model` on the whole series and forecast cfg.horizon periods past its end.
+
+    Returns ds, forecast and, when back-test forecasts `cv` are given, low/high: a likely range of
+    forecast ± the size of miss the model stayed within `coverage` of the time in its back-test. It is
+    model-agnostic and honest about past misses, but rough: it does not widen further ahead."""
+    data = df[["unique_id", "ds", "y"]]
+    if library == "StatsForecast":
+        out = _stats_forecaster(cfg, [model]).forecast(df=data, h=cfg.horizon)
+    elif library == "MLForecast":
+        out = _ml_forecaster(cfg, [model]).fit(data).predict(h=cfg.horizon)
+    elif library == "NeuralForecast":
+        nf = _neural_forecaster(cfg, [model])
+        nf.fit(df=data)
+        out = nf.predict()
+    else:
+        raise ValueError(f"Unknown library '{library}'.")
+    out = out.reset_index() if "unique_id" not in out.columns else out
+    future = pd.DataFrame({"ds": pd.to_datetime(out["ds"]).to_numpy(), "forecast": out[model].astype(float).to_numpy()})
+    if cv is not None and model in cv.columns:
+        misses = (cv["y"] - cv[model]).abs().dropna().to_numpy(dtype=float)
+        if len(misses) >= 4:
+            width = float(np.quantile(misses, coverage))
+            future["low"] = future["forecast"] - width
+            future["high"] = future["forecast"] + width
+    return future
