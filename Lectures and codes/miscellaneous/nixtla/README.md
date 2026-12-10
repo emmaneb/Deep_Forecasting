@@ -172,7 +172,7 @@ a plain-language explanation. The choices it makes are in `simple_mode.py`.
   NHITS), a horizon and a number of back-test windows, then **Run back-test**. Each library's `cross_validation`
   runs over the same windows; the leaderboard averages MAE, RMSE, sMAPE and MASE over the windows and ranks the
   models, and a plot overlays the top 2-5. **Forecast ahead** fits any model on the whole series and forecasts
-  past its end. **Save / load configuration** stores every setting as a JSON file.
+  past its end. **Transform the data** (section 2) trains the models on the square root, the log or the log of (1 + value) of the series; every forecast is transformed back before scoring, so the leaderboard stays in the data's units (SeasonalNaive's scores do not change, a handy check). On AirPassengers the square root lowers AutoARIMA's MASE from 0.95 to 0.57. **Save / load configuration** stores every setting as a JSON file.
 - **Single model**: one module, one model, one strategy, then **Run Forecast**.
 
 **Explain the results** asks Claude for a reading of the back-test, written for a forecasting student or, in

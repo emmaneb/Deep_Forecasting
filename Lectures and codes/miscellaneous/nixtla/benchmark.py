@@ -81,6 +81,7 @@ class BacktestConfig:
     # series
     freq: str = "MS"
     season_length: int = 12
+    transform: str = "none"                      # see TRANSFORMS; models see transformed values
     # back-test
     horizon: int = 12
     n_windows: int = 3
@@ -165,9 +166,64 @@ class BacktestConfig:
         if cfg.data_source not in ("Sample Dataset", "Upload CSV"):
             notes.append(f"Unknown data source '{cfg.data_source}'; using the sample datasets.")
             cfg.data_source = "Sample Dataset"
+        if cfg.transform not in TRANSFORMS:
+            notes.append(f"Unknown transform '{cfg.transform}'; no transform is used.")
+            cfg.transform = "none"
         if not cfg.ml_lags:
             cfg.ml_lags = [1]
         return cfg, notes
+
+
+# --------------------------------------------------------------------------------------
+# Transforming the target
+# --------------------------------------------------------------------------------------
+# The models are trained on transformed values (to tame growth that widens over time, or a skewed series),
+# and every forecast is transformed back before it is scored or plotted, so metrics stay in the data's units.
+TRANSFORMS = {"none": "None", "sqrt": "Square root", "log": "Log", "log1p": "Log of (1 + value)"}
+TRANSFORM_HELP = {
+    "none": "The models see the values as they are.",
+    "sqrt": "Square root: softens growth that gets bigger over time; needs values of 0 or more.",
+    "log": "Log: turns growth by a constant percentage into a straight line and seasonal swings that grow with "
+           "the level into even ones; needs values above 0.",
+    "log1p": "Log of (1 + value): like Log, but works with zeros (e.g. counts); needs values above -1.",
+}
+
+
+def apply_transform(y, transform: str):
+    if transform == "sqrt":
+        return np.sqrt(y)
+    if transform == "log":
+        return np.log(y)
+    if transform == "log1p":
+        return np.log1p(y)
+    return y
+
+
+def invert_transform(z, transform: str):
+    if transform == "sqrt":
+        return np.square(np.clip(z, 0, None))  # a negative forecast of a square root means 0
+    if transform == "log":
+        return np.exp(z)
+    if transform == "log1p":
+        return np.expm1(z)
+    return z
+
+
+def transform_problem(y: pd.Series, transform: str) -> Optional[str]:
+    """Why `transform` cannot be used on these values, or None if it can."""
+    low = float(np.nanmin(y))
+    need = {"sqrt": (low >= 0, "0 or more"), "log": (low > 0, "above 0"), "log1p": (low > -1, "above -1")}
+    if transform in need and not need[transform][0]:
+        hint = " Try Log of (1 + value), which accepts zeros." if transform == "log" and low == 0 else ""
+        return (f"{TRANSFORMS[transform]} needs every value to be {need[transform][1]}, but the smallest value "
+                f"is {low:g}.{hint}")
+    return None
+
+
+def _model_input(df: pd.DataFrame, cfg: BacktestConfig) -> pd.DataFrame:
+    data = df[["unique_id", "ds", "y"]].copy()
+    data["y"] = apply_transform(data["y"].astype(float), cfg.transform)
+    return data
 
 
 # --------------------------------------------------------------------------------------
@@ -409,12 +465,14 @@ def run_backtest(df: pd.DataFrame, cfg: BacktestConfig,
                 progress(Progress(lib, model, k + 1, len(order), detail, (k + inner) / len(order)))
         start = time.perf_counter()
         try:
-            out = fn(df[["unique_id", "ds", "y"]], cfg, step)
+            out = fn(_model_input(df, cfg), cfg, step)
             out = out.reset_index() if "unique_id" not in out.columns else out
             models = [m for m in getattr(cfg, attr) if m in out.columns]
             if not models:
                 raise RuntimeError("cross_validation returned no forecasts.")
-            out = out[keys + models]
+            out = out[keys + models].copy()
+            for c in ["y", *models]:  # back to the data's units, so every metric is comparable
+                out[c] = invert_transform(out[c].astype(float), cfg.transform)
             if out[models].isna().all().all():
                 raise RuntimeError("every forecast is missing; check that the frequency matches the dates.")
             for m in models:
@@ -489,7 +547,7 @@ def forecast_future(df: pd.DataFrame, cfg: BacktestConfig, model: str, library: 
     Returns ds, forecast and, when back-test forecasts `cv` are given, low/high: a likely range of
     forecast ± the size of miss the model stayed within `coverage` of the time in its back-test. It is
     model-agnostic and honest about past misses, but rough: it does not widen further ahead."""
-    data = df[["unique_id", "ds", "y"]]
+    data = _model_input(df, cfg)
     if library == "StatsForecast":
         out = _stats_forecaster(cfg, [model]).forecast(df=data, h=cfg.horizon)
     elif library == "MLForecast":
@@ -501,7 +559,8 @@ def forecast_future(df: pd.DataFrame, cfg: BacktestConfig, model: str, library: 
     else:
         raise ValueError(f"Unknown library '{library}'.")
     out = out.reset_index() if "unique_id" not in out.columns else out
-    future = pd.DataFrame({"ds": pd.to_datetime(out["ds"]).to_numpy(), "forecast": out[model].astype(float).to_numpy()})
+    future = pd.DataFrame({"ds": pd.to_datetime(out["ds"]).to_numpy(),
+                           "forecast": invert_transform(out[model].astype(float).to_numpy(), cfg.transform)})
     if cv is not None and model in cv.columns:
         misses = (cv["y"] - cv[model]).abs().dropna().to_numpy(dtype=float)
         if len(misses) >= 4:

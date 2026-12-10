@@ -121,6 +121,9 @@ def build_brief(series_label: str, data: pd.DataFrame, cfg, board: pd.DataFrame,
         "## Back-test setup",
         f"- {cfg.n_windows} rolling window(s), horizon h = {cfg.horizon}, step {cfg.step_size} between cutoffs",
         f"- cutoffs (last training date of each window): {', '.join(str(c.date()) for c in cutoffs)}",
+        *([f"- Target transform: {cfg.transform}. Every model was trained on the transformed series and its "
+            "forecasts transformed back, so all metrics are in the original units."]
+          if getattr(cfg, "transform", "none") != "none" else []),
         f"- StatsForecast models are refit at every cutoff (season length {cfg.season_length}).",
         f"- MLForecast models are refit at every cutoff on lags {cfg.ml_lags}"
         f"{' of the first difference of y' if cfg.ml_difference else ' of y (no differencing)'}, "

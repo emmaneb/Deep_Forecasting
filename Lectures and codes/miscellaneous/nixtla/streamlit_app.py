@@ -45,7 +45,8 @@ except ImportError as e:
 from data_checks import DataError, PreparedSeries, guess_columns, prepare_series, read_csv_safely
 from benchmark import (BacktestConfig, METRICS, METRIC_HELP, ML_MODELS, NEURAL_MODELS, STATS_MODELS,
                        evaluate_backtest, feasibility, forecast_future, largest_horizon, leaderboard,
-                       Progress, autoarima_minutes, run_backtest, slow_run_warnings, test_length)
+                       Progress, TRANSFORMS, TRANSFORM_HELP, apply_transform, autoarima_minutes, run_backtest,
+                       slow_run_warnings, test_length, transform_problem)
 
 # "Explain the results": Claude writes a narrative of the leaderboard (needs ANTHROPIC_API_KEY)
 from explain import (AUDIENCE_PLAIN, AUDIENCE_STUDENT, MODEL as EXPLAIN_MODEL, ExplanationError, build_brief,
@@ -494,7 +495,7 @@ def show_data_overview(data: pd.DataFrame, data_notes: List[str], title: str = "
 CFG_KEYS = {
     "data_source": "cfg_data_source", "dataset_name": "cfg_dataset", "csv_name": "cfg_csv_name",
     "date_col": "cfg_date_col", "value_col": "cfg_value_col",
-    "freq": "cfg_freq", "season_length": "cfg_season",
+    "freq": "cfg_freq", "season_length": "cfg_season", "transform": "cfg_transform",
     "horizon": "cfg_horizon", "n_windows": "cfg_windows", "step_size": "cfg_step",
     "stats_models": "cfg_stats", "ml_models": "cfg_ml", "neural_models": "cfg_neural",
     "ml_lags": "cfg_lags", "ml_difference": "cfg_diff",
@@ -577,7 +578,7 @@ def set_defaults_for_new_data(signature: str, prepared: PreparedSeries, metadata
         h_fit = largest_horizon(len(prepared.df), cfg)
         if h_fit:
             cfg.horizon = cfg.step_size = h_fit
-    for name in ["freq", "season_length", "horizon", "n_windows", "step_size", "ml_lags",
+    for name in ["freq", "season_length", "transform", "horizon", "n_windows", "step_size", "ml_lags",
                  "ml_difference", "nn_input_size", "nn_max_steps", "rank_metric", "top_k"]:
         value = getattr(cfg, name)
         st.session_state[CFG_KEYS[name]] = ", ".join(map(str, value)) if name == "ml_lags" else value
@@ -619,6 +620,13 @@ def comparison_sidebar(prepared: PreparedSeries, save_slot) -> BacktestConfig:
     st.sidebar.number_input("Season length:", min_value=1, max_value=400, step=1, key="cfg_season",
                             help="Periods per season: 12 for monthly data with a yearly cycle, 7 for daily data with a weekly one. Also the m of MASE.")
 
+    keep_valid("cfg_transform", list(TRANSFORMS), "none")
+    st.sidebar.selectbox(
+        "Transform the data:", list(TRANSFORMS), key="cfg_transform", format_func=TRANSFORMS.get,
+        help="The models are trained on the transformed values; every forecast is transformed back before it "
+             "is scored and plotted, so the metrics stay in your data's units. " + " ".join(
+                 TRANSFORM_HELP[t] for t in TRANSFORMS if t != "none"))
+
     st.sidebar.subheader("3. Back-test windows")
     n = len(prepared.df)
     st.sidebar.number_input("Forecast horizon (h):", min_value=1, max_value=max(1, n - 1), step=1, key="cfg_horizon",
@@ -653,7 +661,7 @@ def comparison_sidebar(prepared: PreparedSeries, save_slot) -> BacktestConfig:
         csv_name=s.get("cfg_csv_name") if s["cfg_data_source"] == "Upload CSV" else None,
         date_col=s.get("cfg_date_col") if s["cfg_data_source"] == "Upload CSV" else "ds",
         value_col=s.get("cfg_value_col") if s["cfg_data_source"] == "Upload CSV" else "y",
-        freq=s["cfg_freq"], season_length=int(s["cfg_season"]),
+        freq=s["cfg_freq"], season_length=int(s["cfg_season"]), transform=s.get("cfg_transform", "none"),
         horizon=int(s["cfg_horizon"]), n_windows=int(s["cfg_windows"]), step_size=int(s["cfg_step"]),
         stats_models=list(s["cfg_stats"]), ml_models=list(s["cfg_ml"]), neural_models=list(s["cfg_neural"]),
         ml_lags=lags, ml_difference=bool(s["cfg_diff"]),
@@ -748,6 +756,9 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
 
     st.header("Back-test plan")
     problems = feasibility(len(data), cfg)
+    bad_transform = transform_problem(data["y"], cfg.transform)
+    if bad_transform:
+        problems.append(bad_transform)
     if not freq_matches(data["ds"], cfg.freq):
         problems.append(f"The dates do not follow the '{cfg.freq}' frequency"
                         + (f"; the data looks like '{prepared.freq}'." if prepared.freq else ".")
@@ -769,6 +780,13 @@ def comparison_page(prepared: PreparedSeries, metadata: dict, signature: str, sa
             st.error(f"{p}")
     else:
         st.dataframe(backtest_plan(data, cfg), hide_index=True, width="stretch")
+        if cfg.transform != "none":
+            with st.expander(f"Transform: {TRANSFORMS[cfg.transform]}. See the series the models are trained on"):
+                st.caption(TRANSFORM_HELP[cfg.transform] + " Forecasts are transformed back before scoring, so the "
+                           "leaderboard and the plots are in your data's units.")
+                shown = data[["ds"]].assign(y=apply_transform(data["y"].astype(float), cfg.transform))
+                st.plotly_chart(plot_time_series(shown, title=f"{TRANSFORMS[cfg.transform]} of the series"),
+                                width="stretch")
 
     if st.button("Run back-test", type="primary", width="stretch", disabled=bool(problems)):
         bar = st.progress(0.0, text="Starting…")
