@@ -35,13 +35,16 @@ THEMES = {
                     "Example: retail sales"),
     "temperature": Theme("temperature", "#C2461A", "#A23A0F", "#FF9A5C", "#FFF3EC", "#4FB3FF", "thermo",
                          "Example: daily temperature"),
+    # No sample dataset uses it: offered only as a look for uploaded files.
+    "finance": Theme("finance", "#0E6B73", "#094B51", "#3FA7A8", "#E8F5F5", "#F2B630", "bars", ""),
 }
 # Sample dataset names start with these words (see sample_data.DATASETS).
 _DATASET_THEMES = {"AirPassengers": "airline", "Energy": "energy", "Retail": "retail", "Temperature": "temperature"}
 
 
 # The looks offered for an uploaded file: the sample datasets' themes under general names.
-UPLOAD_LOOKS = {"Plain": None, "Travel": "airline", "Energy": "energy", "Retail": "retail", "Weather": "temperature"}
+UPLOAD_LOOKS = {"Plain": None, "Travel": "airline", "Energy": "energy", "Retail": "retail", "Weather": "temperature",
+                "Finance": "finance"}
 
 
 def theme_for(source: Optional[str], dataset: Optional[str], upload_look: Optional[str] = None) -> Theme:
@@ -70,6 +73,10 @@ _ICONS = {
         <circle cx="50" cy="76" r="15" fill="{fg}"/><rect x="46" y="34" width="8" height="40" rx="4" fill="{fg}"/>""",
     "chart": """<polyline points="14,74 36,50 54,62 84,26" fill="none" stroke="{fg}" stroke-width="9"
         stroke-linecap="round" stroke-linejoin="round"/><circle cx="84" cy="26" r="7" fill="{fg}"/>""",
+    # Three rising bars on a baseline.
+    "bars": """<g fill="{fg}"><rect x="16" y="60" width="17" height="26" rx="3"/>
+        <rect x="41" y="44" width="17" height="42" rx="3"/><rect x="66" y="26" width="17" height="60" rx="3"/>
+        <rect x="10" y="88" width="80" height="5" rx="2.5"/></g>""",
 }
 # A small extra in the accent color, placed where each drawing leaves room.
 _EXTRAS = {
@@ -78,6 +85,7 @@ _EXTRAS = {
     "bag": '<circle cx="50" cy="63" r="8" fill="{accent}"/>',
     "thermo": '<circle cx="80" cy="24" r="9" fill="{accent}"/>',
     "chart": '<circle cx="84" cy="26" r="4" fill="{accent}"/>',
+    "bars": '<circle cx="26" cy="30" r="12" fill="{accent}"/>',  # a gold coin
 }
 
 
